@@ -276,7 +276,7 @@ static void *resolve(Module *self, const Sym *sym, int is_call) {
   const char *name = self->strtab + sym->name;
   if (sym->shndx != 0) return (void *)symbol_address(self, sym);
 #if defined(__APPLE__) && defined(__x86_64__)
-#ifdef APKSIM_INTEL_JNI
+#if defined(APKSIM_INTEL_JNI) && !defined(APKSIM_X86_SCAN)
   if (self->counter_abi) {
     extern void *counter_lookup(const char *);
     void *entry = counter_lookup(name);
@@ -1239,7 +1239,11 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   }
 #endif
 #ifdef APKSIM_INTEL_JNI
-  if (intel_guard_page(m, file, st.st_size, page)) {
+#ifdef APKSIM_X86_SCAN
+  if (intel_guard_scan(m, ph, phnum, page)) {
+#else
+  if (intel_guard_page_table(m, file, st.st_size, page)) {
+#endif
     munmap(file, st.st_size);
     free_module(m);
     release_range(base, total, page);
@@ -1392,7 +1396,13 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
 #if defined(__APPLE__) && defined(__x86_64__)
   // Intel has no ABI-correct fallback stubs. Refuse the image before running
   // constructors and leave the list clean so a retry cannot bypass this check.
+#ifdef APKSIM_X86_SCAN
+  // The full shim binds what is missing to stubs that fail the call, as on Apple Silicon: only a relocation this
+  // loader cannot apply refuses the library.
+  if (m->unsupported_relocation) {
+#else
   if (m->missing_count || m->unsupported_relocation) {
+#endif
     if (m->unsupported_relocation)
       snprintf(err, errlen, APK_ENTRY " has unsupported relocation %u on Intel macOS", base_name, m->unsupported_relocation);
     else

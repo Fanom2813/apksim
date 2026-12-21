@@ -126,9 +126,16 @@ _Static_assert(STUB_TOTAL == STUBS + KINDS, "stub_table's size");
 #endif
 #ifdef __x86_64__
 #define STUB_SIZE 16
+#ifdef __APPLE__
+#define X86_CALL(x) "call _" #x "\n"
+#define X86_GLOBL_TABLE ".globl _stub_table\n_stub_table:\n"
+#else
+#define X86_CALL(x) "call " #x "@PLT\n"
+#define X86_GLOBL_TABLE ".globl stub_table\nstub_table:\n"
+#endif
 __asm__(".text\nstub_common:\n  push %rbp\n  mov %rsp, %rbp\n  push %r9\n  push %r8\n  push %rcx\n  push %rdx\n  push %rsi\n  push %rdi\n"
-        "  mov %eax, %edi\n  mov %rsp, %rsi\n  call stub_hit@PLT\n  xor %edx, %edx\n  xorps %xmm0, %xmm0\n  xorps %xmm1, %xmm1\n"
-        "  leave\n  ret\n.balign 16\n.globl stub_table\nstub_table:\n"
+        "  mov %eax, %edi\n  mov %rsp, %rsi\n  " X86_CALL(stub_hit) "  xor %edx, %edx\n  xorps %xmm0, %xmm0\n  xorps %xmm1, %xmm1\n"
+        "  leave\n  ret\n.balign 16\n" X86_GLOBL_TABLE
         ".set i, 0\n.rept " STR(STUB_TOTAL) "\n  .balign 16\n  mov $i, %eax\n  jmp stub_common\n.set i, i+1\n.endr\n");
 #else
 #define STUB_SIZE 8

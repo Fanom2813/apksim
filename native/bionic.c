@@ -42,6 +42,37 @@ int net_ioctl(int fd, unsigned long req, void *arg);
 
 // ---------------------------------------------------------------- variadics
 
+#ifdef __x86_64__
+// System V x86-64 va_list, as Android x86_64 code builds it (Darwin uses the same layout).
+typedef struct {
+  unsigned gp_offset;
+  unsigned fp_offset;
+  char *overflow;
+  char *reg_save;
+} AVaList;
+
+static inline uint64_t va_gr(AVaList *v) {
+  if (v->gp_offset < 48) {
+    uint64_t r = *(uint64_t *)(v->reg_save + v->gp_offset);
+    v->gp_offset += 8;
+    return r;
+  }
+  uint64_t r = *(uint64_t *)v->overflow;
+  v->overflow += 8;
+  return r;
+}
+
+static inline double va_fp(AVaList *v) {
+  if (v->fp_offset < 176) {
+    double r = *(double *)(v->reg_save + v->fp_offset);
+    v->fp_offset += 16;
+    return r;
+  }
+  double r = *(double *)v->overflow;
+  v->overflow += 8;
+  return r;
+}
+#else
 // AAPCS64 va_list, as Android code builds it and hands to v*printf and JNI Call*MethodV.
 typedef struct {
   char *stack;
@@ -72,6 +103,7 @@ static inline double va_fp(AVaList *v) {
   v->stack += 8;
   return r;
 }
+#endif
 
 uint64_t aapcs_gr(void *v) { return va_gr(v); }
 double aapcs_fp(void *v) { return va_fp(v); }
@@ -202,12 +234,19 @@ static int a_format(char *out, size_t cap, const char *fmt, AVaList *v, int wide
       case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
         if (isL) {  // 128-bit long double: no host equivalent, take the slot and print its top half.
           double x = 0;
+#ifdef __x86_64__
+          // An x87 long double is always passed in the overflow area, 16-byte aligned.
+          v->overflow = (char *)(((uintptr_t)v->overflow + 15) & ~15ULL);
+          x = (double)*(long double *)v->overflow;
+          v->overflow += 16;
+#else
           if (v->vr_offs < 0) {
             x = *(double *)(v->vr_top + v->vr_offs);
             v->vr_offs += 16;
           } else {
             v->stack = (char *)(((uintptr_t)v->stack + 15) & ~15ULL) + 16;
           }
+#endif
           spec[si - 2] = conv;
           spec[si - 1] = 0;
           w = CALL(x);
@@ -261,6 +300,30 @@ static char *a_text(const char *fmt, AVaList *v, int wide, int *len) {
 
 // Thunks for variadic functions: spill the argument registers into an AAPCS va_list, then call the C
 // implementation with the fixed arguments and that list. Saved layout from sp: x0-x7, q0-q7, list.
+#ifdef __x86_64__
+#define VAREG_0 "rdi"
+#define VAREG_1 "rsi"
+#define VAREG_2 "rdx"
+#define VAREG_3 "rcx"
+#define VAREG_4 "r8"
+#define VAREG_5 "r9"
+// Spill the six integer and eight vector argument registers into a System V register save area, build the
+// va_list after the fixed arguments, and call the C implementation with a pointer to it.
+#define THUNK(sym, nfixed, impl)                                                                 \
+  __asm__(".text\n.p2align 4\n_" #sym ":\n"                                                      \
+          "  push %rbp\n  mov %rsp, %rbp\n  sub $208, %rsp\n"                                    \
+          "  mov %rdi, 0(%rsp)\n  mov %rsi, 8(%rsp)\n  mov %rdx, 16(%rsp)\n"                     \
+          "  mov %rcx, 24(%rsp)\n  mov %r8, 32(%rsp)\n  mov %r9, 40(%rsp)\n"                     \
+          "  test %al, %al\n  je 1f\n"                                                            \
+          "  movaps %xmm0, 48(%rsp)\n  movaps %xmm1, 64(%rsp)\n  movaps %xmm2, 80(%rsp)\n"       \
+          "  movaps %xmm3, 96(%rsp)\n  movaps %xmm4, 112(%rsp)\n  movaps %xmm5, 128(%rsp)\n"     \
+          "  movaps %xmm6, 144(%rsp)\n  movaps %xmm7, 160(%rsp)\n"                                \
+          "1:\n  movl $(" #nfixed "*8), 176(%rsp)\n  movl $48, 180(%rsp)\n"                       \
+          "  lea 16(%rbp), %rax\n  mov %rax, 184(%rsp)\n  mov %rsp, 192(%rsp)\n"                 \
+          "  lea 176(%rsp), %" VAREG_##nfixed "\n"                                                \
+          "  call _" #impl "\n  leave\n  ret\n");                                                \
+  extern void sym(void);
+#else
 #define FRAME 256
 #define THUNK(sym, nfixed, impl)                                                                 \
   __asm__(".text\n.p2align 2\n_" #sym ":\n"                                                       \
@@ -277,6 +340,7 @@ static char *a_text(const char *fmt, AVaList *v, int wide, int *len) {
           "  bl _" #impl "\n"                                                                     \
           "  ldp x29, x30, [sp, #256]\n  add sp, sp, #288\n  ret\n");                             \
   extern void sym(void);
+#endif
 
 
 int impl_snprintf(char *b, size_t n, const char *f, AVaList *v) { return a_vsnprintf(b, n, f, v); }

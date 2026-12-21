@@ -1,0 +1,25 @@
+name: Intel Mac native libraries
+# The Intel Mac's Android loader and C library shim against NDK-built C++ (scripts/intel-native). Quick: no app build.
+on:
+  push:
+    branches: [main]
+    paths: ['native/**', 'scripts/intel-native/**', '.github/workflows/intel-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(uname -m)" = x86_64
+      - name: Android NDK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [[ ! -d "$ANDROID_NDK_HOME" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+      - name: C++ library through the Intel loader
+        run: scripts/intel-native/run.sh
