@@ -1,7 +1,7 @@
 name: Intel Mac
 on:
   push:
-    branches: [intel-macos]
+    branches: [intel-macos, intel-loader-prototype]
 permissions:
   contents: read
 jobs:
@@ -41,4 +41,20 @@ jobs:
         with:
           name: apksim-intel-managed
           path: dist/*
+          if-no-files-found: error
+      - name: Check the experimental Intel loader in an isolated runtime
+        if: github.ref_name == 'intel-loader-prototype'
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/d8" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          scripts/intel-loader-check.sh "$RUNNER_TEMP/desktop/demo.apk"
+          scripts/intel-jni/prepare.sh "$RUNNER_TEMP/desktop" "$RUNNER_TEMP/jni-preview"
+          scripts/intel-jni/check.sh "$RUNNER_TEMP/jni-preview"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/jni-preview.tar.gz" jni-preview
+      - uses: actions/upload-artifact@v4
+        if: github.ref_name == 'intel-loader-prototype'
+        with:
+          name: apksim-jni-preview
+          path: ${{ runner.temp }}/jni-preview.tar.gz
           if-no-files-found: error

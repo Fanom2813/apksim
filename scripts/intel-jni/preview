@@ -1,0 +1,8 @@
+#!/bin/bash
+# This experimental bridge is for trusted input only.
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+export APKSIM_HOME="${APKSIM_PREVIEW_HOME:-$HOME/Library/Application Support/apksim-jni-preview}"
+export APKSIM_NO_PIN=1 APKSIM_NO_DEFAULTS=1 APKSIM_NOCACHE=1 APKSIM_STANDBY=0
+if [[ $# == 0 ]]; then set -- "$root/check.apk"; fi
+exec "$root/engine/apksim" --window front "$@"

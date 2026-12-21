@@ -1,5 +1,5 @@
-// JNI for loaded ELF code on Linux (x86_64 or arm64). Android and the host JVM share the calling convention (SysV on
-// x86_64, AAPCS64 on arm64, varargs included), so unlike ../jnibridge.c (macOS) nothing needs translating: the JVM's
+// JNI for loaded ELF code on Linux and experimental Intel macOS. Android and the host JVM share the calling convention (SysV on
+// x86_64, AAPCS64 on arm64, varargs included), so unlike ../jnibridge.c (Apple Silicon) nothing needs translating: the JVM's
 // own JNI table and function pointers work, but for class lookups (install_class_lookup).
 #include <jni.h>
 #include <jvmti.h>
@@ -107,14 +107,34 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
   }
   // Once per library, at its first load from Java, even when it came in earlier as another's dependency: ART keeps its
   // own list of libraries System.load'ed and runs JNI_OnLoad for one not on it (fbjni registers its natives there).
+#ifdef __APPLE__
+  if (m->jni_onload_done < 0) {
+    (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), "previous JNI_OnLoad failed");
+    return 0;
+  }
+#endif
   if (!m->jni_onload_done) {
     m->jni_onload_done = 1;
     jint (*onload)(JavaVM *, void *) = elf_find(m, "JNI_OnLoad");
     if (onload) {
       jobject outer = onload_loader;
       onload_loader = space ? loader : NULL;
-      onload(vm, NULL);
+      jint version = onload(vm, NULL);
       onload_loader = outer;
+#ifdef __APPLE__
+      if ((*env)->ExceptionCheck(env)) {
+        m->jni_onload_done = -1;
+        return 0;
+      }
+      void *current;
+      if (version < JNI_VERSION_1_1 || (*vm)->GetEnv(vm, &current, version) != JNI_OK) {
+        m->jni_onload_done = -1;
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), "JNI_OnLoad returned an invalid version");
+        return 0;
+      }
+#else
+      (void)version;
+#endif
     }
   }
   return (jlong)m;

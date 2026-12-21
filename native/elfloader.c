@@ -317,6 +317,15 @@ static uint64_t sleb(const uint8_t **pp) {
 
 static void apply_rela(Module *m, const Rela *r) {
   uint32_t type = (uint32_t)r->info;
+#if defined(__APPLE__) && defined(__x86_64__)
+  // Only the relocations implemented for this backend. In particular never
+  // invoke an indirect resolver before its pages are executable.
+  if (type != 0 && type != R_RELATIVE && type != R_ABS64 && type != R_GLOB_DAT &&
+      type != R_JUMP_SLOT && type != R_DTPMOD64 && type != R_DTPOFF64) {
+    m->unsupported_relocation = type;
+    return;
+  }
+#endif
   uint32_t symi = (uint32_t)(r->info >> 32);
   uint64_t *where = (uint64_t *)at(m, m->base + r->offset);
   const Sym *sym = symi ? &((const Sym *)m->symtab)[symi] : NULL;
@@ -1319,6 +1328,21 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   for (size_t i = 0; i < pltsz / sizeof(Rela); i++) apply_rela(m, (const Rela *)at(m, base + jmprel) + i);
   // One line per library: a call to one of these says which function, but a library that only dies later in its own
   // code (a function it expected, a NULL it dereferences) is explained by this line (issue 523).
+#if defined(__APPLE__) && defined(__x86_64__)
+  // Intel has no ABI-correct fallback stubs. Refuse the image before running
+  // constructors and leave the list clean so a retry cannot bypass this check.
+  if (m->missing_count || m->unsupported_relocation) {
+    if (m->unsupported_relocation)
+      snprintf(err, errlen, APK_ENTRY " has unsupported relocation %u on Intel macOS", base_name, m->unsupported_relocation);
+    else
+      snprintf(err, errlen, APK_ENTRY " has unsupported imports on Intel macOS: %s", base_name, m->missing_names);
+    modules = m->next;
+    munmap(file, st.st_size);
+    free_module(m);
+    release_range(base, total, page);
+    goto done;
+  }
+#endif
   if (m->missing_count) {
     char refused[400] = "";
     if (m->refused_count) {
@@ -1446,7 +1470,10 @@ static char *tls_block(Module *m) {
 
 #ifdef __x86_64__
 typedef struct { Module *module; uint64_t offset; } TlsIndex;
-void *elf_tls_get_addr(TlsIndex *i) { return tls_block(i->module) + i->offset; }
+void *elf_tls_get_addr(void *index) {
+  TlsIndex *i = index;
+  return tls_block(i->module) + i->offset;
+}
 // TLSDESC (-mtls-dialect=gnu2) is not used by the NDK on x86_64; fail loudly if it ever is.
 void tlsdesc_resolver(void) {
   fprintf(stderr, "[apksim] TLSDESC relocations are not supported on x86_64\n");

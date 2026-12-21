@@ -44,6 +44,9 @@ typedef struct Module {
   void *phdr_copy;
   int phnum;
   int pending_irelative;
+#if defined(__APPLE__) && defined(__x86_64__)
+  uint32_t unsupported_relocation;
+#endif
   const void *tls_image;
   size_t tls_filesz;
   size_t tls_memsz;
