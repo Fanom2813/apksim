@@ -133,6 +133,12 @@ if [[ -n "${APKSIM_SIGN_IDENTITY:-}" || -n "${APKSIM_NOTARY_PROFILE:-}" ]]; then
   python3 -I "$ROOT/scripts/sign-macos.py" "$D" "${SIGN[@]}"
 fi
 
+if [[ "$(uname -m)" == x86_64 ]]; then
+  "$ROOT/packaging/macos/build.sh" "$D/ApkSim.app"
+  cp "$ROOT/packaging/macos/"{install.command,register.swift} "$D/"
+  cp "$TESTAPK" "$D/demo.apk"
+fi
+
 cp "$TESTAPK" "$OUTDIR/apksim-testapp-$VERSION.apk"
 if [[ "${APKSIM_PACKAGE_DIR_ONLY:-0}" == 1 ]]; then
   rm -rf "$OUTDIR/$NAME"
