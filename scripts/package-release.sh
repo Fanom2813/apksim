@@ -76,11 +76,13 @@ if [[ -f "$D/work/runtime/android-all-flat.jar" ]]; then
   zip -q -d "$ALL_JAR" '*.class'
   rm -f "$D/work/runtime/android-all-flat.jar.stamp"
 fi
+CONS_OS=osx-aarch_64
+if [[ "$(uname -m)" == x86_64 ]]; then CONS_OS=osx-x86_64; fi
 for j in "$D"/work/runtime/lib/conscrypt-openjdk-uber-*.jar; do
-  OTHERS=($(unzip -Z1 "$j" 'META-INF/native/*' 2>/dev/null | grep -v 'osx-aarch_64' || true))
+  OTHERS=($(unzip -Z1 "$j" 'META-INF/native/*' 2>/dev/null | grep -v "$CONS_OS" || true))
   [[ ${#OTHERS[@]} -gt 0 ]] && zip -q -d "$j" "${OTHERS[@]}"
   [[ "$(unzip -Z1 "$j" 'META-INF/native/*' 2>/dev/null | wc -l | tr -d ' ')" == 1 ]] \
-    || fail "$(basename "$j") should keep exactly its osx-aarch_64 library"
+    || fail "$(basename "$j") should keep exactly its $CONS_OS library"
 done
 for f in libandroid_runtime.dylib librobolectric-nativeruntime.dylib icu/icudt.dat hyphen-data fonts/fonts.xml; do
   [[ -e "$D/work/runtime/$f" ]] || fail "work/runtime/$f is missing: run scripts/prepare-runtime.sh"
