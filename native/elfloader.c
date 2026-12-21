@@ -275,11 +275,29 @@ void *elf_find_visible(Module *from, const char *name) {
 static void *resolve(Module *self, const Sym *sym, int is_call) {
   const char *name = self->strtab + sym->name;
   if (sym->shndx != 0) return (void *)symbol_address(self, sym);
+#if defined(__APPLE__) && defined(__x86_64__)
+#ifdef APKSIM_INTEL_JNI
+  if (self->counter_abi) {
+    extern void *counter_lookup(const char *);
+    void *entry = counter_lookup(name);
+    if (entry) return entry;
+  }
+#endif
+  // Only bind a guard failure handler for a module whose TLS reads are supported.
+  if (!strcmp(name, "__stack_chk_fail")) {
+    if (!self->tp) goto unsupported_import;
+    extern void __stack_chk_fail(void) __attribute__((noreturn));
+    return (void *)__stack_chk_fail;
+  }
+#endif
   void *p = elf_find_visible(self, name);
   if (p) return p;
   p = bionic_lookup(name);
   if (p) return p;
   if ((sym->info >> 4) == 2 /* weak */) return NULL;
+#if defined(__APPLE__) && defined(__x86_64__)
+unsupported_import:
+#endif
   // Once per name: a symbol is imported by a GLOB_DAT and a JUMP_SLOT relocation alike.
   for (int i = 0; i < self->missing_count; i++) {
     if (!strcmp(self->missing_seen[i], name)) return missing_stub(name);
@@ -453,7 +471,7 @@ static void patch_clear_cache(Module *m) {
 
 #endif
 
-#ifdef __aarch64__
+#if defined(__aarch64__) || (defined(__APPLE__) && defined(__x86_64__))
 // Bionic reads its stack guard at [TPIDR_EL0 + 0x28]. Neither glibc TLS nor Darwin's TPIDRRO_EL0
 // slots belong to Android (the Darwin slot can even be zero). Replace mrs with adrp of a read-only
 // page just past this module, within ADRP range. TLSDESC offsets use the same base. The guard is
@@ -473,6 +491,13 @@ static int map_tp_page(Module *m, size_t page) {
   return mprotect((void *)m->tp, page, PROT_READ);
 }
 
+#endif
+
+#if defined(__APPLE__) && defined(__x86_64__)
+#include "intel_guard.h"
+#endif
+
+#ifdef __aarch64__
 static void patch_thread_pointer(Module *m, uint8_t *start, size_t size) {
   uint32_t *code = (uint32_t *)start;
   size_t n = size / 4;
@@ -1034,6 +1059,8 @@ Module *elf_load(const char *path, char *err, size_t errlen) { return load_in(0,
 Module *elf_load_for(uint64_t space, const char *path, char *err, size_t errlen) { return load_in(space, path, err, errlen); }
 
 static void free_module(Module *m) {
+  for (int i = 0; i < m->missing_count; i++) free(m->missing_seen[i]);
+  free(m->missing_seen);
   free(m->dir);
   free(m->phdr_copy);
   free(m);
@@ -1197,6 +1224,15 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     // Said once per library: if such a library misbehaves, this is where to look first.
     fprintf(stderr, "[apksim] " APK_ENTRY " is 4 KB aligned: its data at 0x%llx-0x%llx moved off a 16 KB page with code,"
             " %ld instructions repointed\n", base_name, (unsigned long long)move_lo, (unsigned long long)move_hi, patched);
+  }
+#endif
+#if defined(__APPLE__) && defined(__x86_64__)
+  if (intel_guard_page(m, file, st.st_size, page)) {
+    munmap(file, st.st_size);
+    free_module(m);
+    release_range(base, total, page);
+    snprintf(err, errlen, APK_ENTRY ": cannot initialize Android stack guard", base_name);
+    goto done;
   }
 #endif
 #ifdef __aarch64__

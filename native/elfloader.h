@@ -46,13 +46,14 @@ typedef struct Module {
   int pending_irelative;
 #if defined(__APPLE__) && defined(__x86_64__)
   uint32_t unsupported_relocation;
+  int counter_abi;
 #endif
   const void *tls_image;
   size_t tls_filesz;
   size_t tls_memsz;
   pthread_key_t tls_key;
   int tls_key_ready;
-  // arm64: the page this module's code sees as its thread pointer (see patch_thread_pointer).
+  // Guard page for arm64 and supported x86_64 Darwin modules (see map_tp_page).
   uintptr_t tp;
   // arm64: the code makes system calls itself, and reads a thread pointer of each thread's own (rawsyscalls.c).
   int raw;

@@ -2,6 +2,9 @@
 // No host symbol fallthrough. elfloader.c rejects missing imports before constructors.
 #include "elfloader.h"
 #include <jni.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,7 +40,41 @@ static int start_thread(pthread_t *thread, const void *attrs, void *(*start)(voi
   return pthread_create(thread, NULL, start, arg);
 }
 
+static int property_get(const char *key, char *value) {
+  if (!value) return 0;
+  // The framework in this build is API 37 (Host.java).
+  if (key && !strcmp(key, "ro.build.version.sdk")) {
+    memcpy(value, "37", 3);
+    return 2;
+  }
+  value[0] = 0;
+  return 0;
+}
+
+// DataStore passes MAP_SHARED with optional Linux MAP_POPULATE (a prefault
+// hint). Never forward Linux flags directly to Darwin.
+static void *map_shared(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
+  if (addr || fd < 0 || (flags != 1 && flags != 0x8001) || (prot & ~3)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  return mmap(NULL, len, prot, MAP_SHARED, fd, offset);
+}
+
+static int *counter_errno(void) { return &errno; }
+
+// The counter passes errno directly to strerror. Scope these host values
+// and the file operations to that reviewed library.
+void *counter_lookup(const char *name) {
+  if (!strcmp(name, "mmap")) return map_shared;
+  if (!strcmp(name, "ftruncate")) return ftruncate;
+  if (!strcmp(name, "__errno")) return counter_errno;
+  if (!strcmp(name, "strerror")) return strerror;
+  return NULL;
+}
+
 void *bionic_lookup(const char *name) {
+  if (!strcmp(name, "__system_property_get")) return property_get;
   if (!strcmp(name, "pthread_create")) return start_thread;
   if (!strcmp(name, "pthread_join")) return pthread_join;
   if (!strcmp(name, "__register_atfork")) return unsupported_atfork;
@@ -51,6 +88,7 @@ void *bionic_lookup(const char *name) {
   SAME(memcmp);
   SAME(strlen);
   SAME(strcmp);
+  SAME(atoi);
   SAME(strncmp);
   SAME(malloc);
   SAME(calloc);
