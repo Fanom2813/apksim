@@ -455,3 +455,21 @@ rewriting a particular reference will succeed or whether a missing import will b
   any thread in `vsnprintf` (a JIT compiler thread crashed in `localeconv_l` while a standby booted, under load). The
   launcher sets `LC_NUMERIC=en_US.UTF-8` on macOS, the value libandroid_runtime's `JNI_OnLoad` sets, so its
   `setlocale` changes nothing. Check new native libraries for `setlocale` imports (`nm -u`).
+
+## Intel Macs (x86_64)
+The Apple Silicon loader and bionic shim also build for x86_64 macOS (`scripts/build-native.sh`, `-DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN`).
+Android x86_64 code and macOS share the System V calling convention, so nothing is translated:
+- JNI is `native/linux/jnibridge_linux.c` (the JVM's own table), not `jnibridge.c`. `native/bionic_x86.c` has the
+  hooks arm64 keeps in `jnibridge.c`/`rawsyscalls.c` (the offline switch, `jt_alt_install`, `linux_syscall` by x86_64 number: gettid, futex, getrandom).
+- `bionic.c`'s variadic thunks build a System V `va_list` (register save area, `gp_offset`/`fp_offset`, overflow area) instead of AAPCS64's;
+  `AVaList`, `va_gr` and `va_fp` hide the difference.
+- Bionic's stack protector reads its guard at `%fs:0x28`. Darwin keeps thread data in GS and leaves FS zero, so each library's executable
+  segments are scanned at load for the exact 9-byte forms (`64 REX op modrm 25 28 00 00 00`, op = mov, sub, xor, cmp) and each is rewritten to a
+  RIP-relative operand at the module's read-only guard page (`intel_guard.h`, `intel_guard_scan`). The restricted preview
+  (`scripts/intel-jni`, without `APKSIM_X86_SCAN`) still matches reviewed binaries by hash instead.
+- Thread-locals are general-dynamic only (`__tls_get_addr`, one pthread key per module). Not supported: initial-exec TLS through `%fs` (Go's
+  `runtime.tlsg`: Go c-shared libraries, MyGo and gomobile apps), TLS imported from another module, TLSDESC, Go's own `syscall` instructions.
+- Checked by `scripts/intel-native/run.sh` (`intel-native.yml`: libc++_shared and an NDK C++ fixture with exceptions, threads, thread-locals,
+  static initializers, a guard in every function) and `scripts/intel-app-check.sh` (`intel-apps.yml`: real APKs, headless).
+- `Build.SUPPORTED_ABIS` is `x86_64` on an Intel Mac (`DeviceIdentity.buildFields`). A DEX class under a non-JDK `java/` package (R8 repackaging)
+  is translated under `apksim/dexjava/` (`DexFile.type`), which the JVM accepts.
