@@ -1,0 +1,22 @@
+name: Intel Mac
+on:
+  push:
+    branches: [intel-macos]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(uname -m)" = x86_64
+      - run: scripts/setup.sh --no-train
+      - run: |
+          lipo -verify_arch x86_64 work/runtime/libandroid_runtime.dylib
+          scripts/package-release.sh 0.0.0-intel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apksim-intel
+          path: dist/*
+          if-no-files-found: error

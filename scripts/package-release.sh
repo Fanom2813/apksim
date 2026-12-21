@@ -3,7 +3,7 @@
 # libraries, the native runtime and a JDK 24 runtime (jlink). Users need nothing else installed, not even the Xcode
 # command-line tools. The test app, which trains the startup cache, is a separate file the first launch downloads.
 # Usage: scripts/package-release.sh VERSION [OUTDIR]   (after scripts/setup.sh, or its steps without training)
-# Writes OUTDIR/apksim-VERSION-macos-arm64.tar.gz and OUTDIR/apksim-testapp-VERSION.apk (default OUTDIR: dist) and
+# Writes OUTDIR/apksim-VERSION-macos-$(uname -m).tar.gz and OUTDIR/apksim-testapp-VERSION.apk (default OUTDIR: dist) and
 # prints their SHA-256.
 # An installed release keeps what it writes in its state folder (~/Library/Application Support/apksim on a Mac), not in
 # its own folder (see the launcher), so the folder can be read-only, as under Homebrew.
@@ -22,7 +22,7 @@ TESTAPK="$ROOT/testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
 [[ -f "$TESTAPK" ]] || TESTAPK="$ROOT/work/testapp.apk"
 [[ -f "$TESTAPK" ]] || fail "no test app: build testapks/composeapp or run scripts/fetch-testapp.sh"
 
-NAME="apksim-$VERSION-macos-arm64"
+NAME="apksim-$VERSION-macos-$(uname -m)"
 mkdir -p "$OUTDIR"
 OUTDIR="$(cd "$OUTDIR" && pwd)"
 STAGE="$(mktemp -d "$OUTDIR/stage.XXXXXX")"

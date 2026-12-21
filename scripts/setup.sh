@@ -1,6 +1,6 @@
 #!/bin/bash
 # One-time setup: fetch dependencies, unpack the runtime, build everything, build the startup cache.
-# Needs an Apple Silicon Mac with the Xcode command-line tools. Everything else is found or fetched:
+# Needs a Mac with the Xcode command-line tools. Everything else is found or fetched:
 # - a JDK 24 (scripts/jdk.sh); without one, Temurin 24 is downloaded into work/jdk-24
 # - Gradle: the test app's wrapper, so no Gradle install is needed
 # - the Android SDK, only to build the test app; without it, setup downloads the released test app instead
@@ -14,7 +14,7 @@ fail() { echo "setup.sh: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 
 [[ "$(uname -s)" == Darwin ]] || fail "this script is for macOS; for Linux see docs/linux-docker.md"
-[[ "$(uname -m)" == arm64 ]] || fail "apksim needs an Apple Silicon (arm64) Mac"
+[[ "$(uname -m)" == arm64 || "$(uname -m)" == x86_64 ]] || fail "unsupported Mac architecture"
 xcode-select -p >/dev/null 2>&1 && command -v clang >/dev/null \
   || fail "the Xcode command-line tools are missing: run  xcode-select --install"
 [[ "$ROOT" != *" "* ]] || fail "move the folder to a path without spaces (Robolectric breaks on them)"
