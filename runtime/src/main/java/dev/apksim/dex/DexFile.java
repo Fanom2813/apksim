@@ -169,7 +169,32 @@ public final class DexFile {
 
   /** Type descriptor, e.g. "Ljava/lang/String;" or "[I". */
   public String type(int idx) {
-    return string(i32(typeIds + idx * 4));
+    return jvmDescriptor(string(i32(typeIds + idx * 4)));
+  }
+
+  /**
+   * The JDK's own packages under java/. A class an app defines elsewhere under "java/" (R8's repackaging can put a
+   * library's classes in "java/com/...") loads on ART, but a JVM class loader refuses any "java." package that is not
+   * the platform's: such a class is translated under {@link #RENAMED} instead, in every descriptor that names it.
+   */
+  private static final java.util.Set<String> JDK_JAVA = java.util.Set.of(
+      "lang", "util", "io", "net", "nio", "math", "text", "time", "security", "sql", "beans", "awt", "applet", "rmi");
+  /** What "java/" becomes for a class that is the app's own. */
+  public static final String RENAMED = "apksim/dexjava/";
+
+  /** The descriptor as the JVM sees it (see {@link #RENAMED}); the same string for any type that is not under a non-JDK java/ package. */
+  static String jvmDescriptor(String desc) {
+    int l = desc.indexOf("Ljava/");
+    if (l < 0 || l > 255) return desc;
+    for (int i = 0; i < l; i++) if (desc.charAt(i) != '[') return desc;
+    int seg = l + 6, end = desc.indexOf('/', seg);
+    if (end < 0 || JDK_JAVA.contains(desc.substring(seg, end))) return desc;
+    return desc.substring(0, l + 1) + RENAMED + desc.substring(seg);
+  }
+
+  /** The name in the DEX file of a class's JVM internal name: the reverse of {@link #jvmDescriptor}. */
+  static String dexInternalName(String internalName) {
+    return internalName.startsWith(RENAMED) ? "java/" + internalName.substring(RENAMED.length()) : internalName;
   }
 
   public int classDefOffset(int idx) {
@@ -248,6 +273,7 @@ public final class DexFile {
    * safe on any thread.
    */
   public int findClassType(String internalName) {
+    internalName = dexInternalName(internalName);
     int lo = 0;
     int hi = field32(0x40) - 1;
     while (lo <= hi) {
