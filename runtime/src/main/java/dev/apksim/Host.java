@@ -201,6 +201,12 @@ public class Host {
     // MediaCodec decoders (VideoToolbox / AudioToolbox) install lazily on first MediaCodec / MediaCodecList use.
     w = app.getResources().getDisplayMetrics().widthPixels;
     h = app.getResources().getDisplayMetrics().heightPixels;
+    // Robolectric can truncate a fractional dp conversion where Device rounds.
+    // Match the backing surfaces to the actual ImageReader before the first frame.
+    Device opened = Device.current();
+    if (HostOs.MAC && (w != opened.widthPx() || h != opened.heightPx())) {
+      SimWindow.resize(w, h, false);
+    }
     hw = new HwRenderer(app, w, h);
     controls = new DeviceControls(app, stack, w, h, this::resizeDisplay);
     // A folding device starts in its natural orientation, as a `device` switch to it leaves the display: Robolectric

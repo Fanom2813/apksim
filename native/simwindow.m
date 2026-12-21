@@ -845,6 +845,12 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeOpen(JNIEnv *env, jclass 
 
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer) {
   uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
+  // A fractional display density can leave Android rounding down while the
+  // window rounds up. Never read past a shorter direct image buffer.
+  if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) {
+    fprintf(stderr, "[apksim] skipping undersized frame for %dx%d window\n", devW, devH);
+    return;
+  }
   IOSurfaceRef s = surfaces[nextSurface];
   nextSurface = (nextSurface + 1) % SURFACES;
   IOSurfaceLock(s, 0, NULL);

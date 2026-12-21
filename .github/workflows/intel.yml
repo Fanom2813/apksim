@@ -15,6 +15,15 @@ jobs:
       - run: |
           lipo work/runtime/libandroid_runtime.dylib -verify_arch x86_64
           scripts/package-release.sh 0.0.0-intel-managed
+      - name: Check desktop bundle and Intel launcher
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop"
+          tar -xzf dist/*-macos-x86_64.tar.gz -C "$RUNNER_TEMP/desktop" --strip-components=1
+          cd "$RUNNER_TEMP/desktop"
+          codesign --verify ApkSim.app
+          test -x install.command
+          bash -n apksim
+          bash -n scripts/train.sh
       - uses: actions/upload-artifact@v4
         with:
           name: apksim-intel-managed

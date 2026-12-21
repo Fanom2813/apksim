@@ -65,8 +65,7 @@ NEW="$STATE/app.aot.new.$$"
 REL="$STATE/app.aot.release.$$"
 DL="$STATE/testapp.download.$$"
 trap 'rm -f "$CONF" "$NEW" "$REL" "$DL"; [[ "$(cat "$STATE/train.pid" 2>/dev/null)" == "$$" ]] && rm -f "$STATE/train.pid"; true' EXIT
-# An installed release does not ship the test app (22 MB of its download): the first training fetches it from the
-# release, checked against the hash the release carries (work/testapp.sha256), and keeps it in STATE.
+# First training copies the bundled APK or downloads it. Verify work/testapp.sha256 before keeping it in STATE.
 # APKSIM_DOWNLOAD_URL points at a mirror or a local folder (file://), as for install.sh.
 # A kept one is checked too, each time: training runs it outside the sandbox, so one an app replaced is fetched again.
 if [[ -n "$RELEASE_APK" && -f "$RELEASE_APK" ]] \
@@ -77,15 +76,17 @@ fi
 if [[ -n "$RELEASE_APK" && ! -f "$RELEASE_APK" ]]; then
   URL="${APKSIM_DOWNLOAD_URL:-https://github.com/aglose/apksim/releases/download/v$VERSION}/apksim-testapp-$VERSION.apk"
   WANT="$(tr -d ' \n' < "$ROOT/work/testapp.sha256")"
-  echo "train.sh: downloading the test app the startup cache is trained on (once): $URL" >&2
-  if ! curl -fsSL --connect-timeout 10 --max-time 600 -o "$DL" "$URL"; then
+  # The desktop package already includes the demo. Keep both checksum checks below.
+  if [[ -f "$ROOT/demo.apk" ]]; then
+    cp "$ROOT/demo.apk" "$DL"
+  elif ! curl -fsSL --connect-timeout 10 --max-time 600 -o "$DL" "$URL"; then
     echo "train.sh: could not download the test app; the startup cache is not built. apksim works without it." >&2
     echo "train.sh: a launch tries again in an hour, or run apksim --train (apksim --train APP.apk trains offline on any APK)" >&2
     touch "$STATE/train.failed"; exit 1
   fi
   GOT="$(shasum -a 256 "$DL" | cut -d' ' -f1)"
   if [[ "$GOT" != "$WANT" ]]; then
-    echo "train.sh: checksum mismatch for the downloaded test app (got $GOT, expected $WANT); not used" >&2
+    echo "train.sh: checksum mismatch for the training APK (got $GOT, expected $WANT); not used" >&2
     touch "$STATE/train.failed"; exit 1
   fi
   for old in "$STATE"/testapp-*.apk; do [[ -e "$old" ]] && rm -f "$old"; done

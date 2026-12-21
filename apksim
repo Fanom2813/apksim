@@ -588,6 +588,16 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -gt 1 ]]; then
     set -- --device-profile "$DEFAULT_PROFILE" "$@"
   fi
 fi
+# Finder on Intel Macs: 624 x 1344 pixels with integral dimensions at 240 dpi.
+# Saved devices, skins and display profiles still win. Leave CLI and child launches alone.
+if [[ "${APKSIM_DESKTOP:-}" == 1 && "$OS" == Darwin && "$HOSTTYPE" == x86_64 ]]; then
+  unset APKSIM_DESKTOP
+  desktop_device=416x896@1.5
+  for arg in "$@"; do
+    case "$arg" in --device|--device-profile|--device-kind|--skin) desktop_device=""; break ;; esac
+  done
+  if [[ -n "$desktop_device" ]]; then set -- --device "$desktop_device" "$@"; fi
+fi
 ENGINE=""  # not one from the environment: only --engine chooses another
 while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
   case "$1" in
