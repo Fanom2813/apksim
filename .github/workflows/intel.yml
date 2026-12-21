@@ -13,7 +13,7 @@ jobs:
       - run: test "$(uname -m)" = x86_64
       - run: scripts/setup.sh --no-train
       - run: |
-          lipo -verify_arch x86_64 work/runtime/libandroid_runtime.dylib
+          lipo work/runtime/libandroid_runtime.dylib -verify_arch x86_64
           scripts/package-release.sh 0.0.0-intel-managed
       - uses: actions/upload-artifact@v4
         with:
