@@ -15,6 +15,32 @@ import java.io.IOException;
 import java.util.Arrays;
 
 public final class MainActivity extends Activity {
+    private static native int addLocal(int delta);
+
+    private static void checkTls() {
+        System.loadLibrary("tlsfixture");
+        if (addLocal(3) != 20) throw new AssertionError("TLS initializer");
+        int[] results = new int[8];
+        Thread[] workers = new Thread[results.length];
+        for (int i = 0; i < results.length; i++) {
+            int slot = i;
+            workers[i] = new Thread(() -> {
+                if (addLocal(slot) == 17 + slot) results[slot] = addLocal(1);
+            }, "apksim-tls-" + i);
+            workers[i].start();
+        }
+        for (int i = 0; i < results.length; i++) {
+            try {
+                workers[i].join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+            if (results[i] != 18 + i) throw new AssertionError("TLS worker " + i);
+        }
+        if (addLocal(1) != 21) throw new AssertionError("Main thread TLS changed");
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         PluginNative.load("pluginfixture");
@@ -40,15 +66,16 @@ public final class MainActivity extends Activity {
         } catch (UnsatisfiedLinkError expected) {
             if (!expected.getMessage().contains("__stack_chk_fail")) throw expected;
         }
+        checkTls();
         checkCounter();
         checkCurves();
         checkPixels();
         TextView text = new TextView(this);
         text.setPadding(48, 96, 48, 48);
         text.setTextSize(18);
-        text.setText("Android JNI checks passed\n\nGraphics Path   ·   2 curves\nDataStore   ·   2 shared updates\nBitmap   ·   8 threads, 64 pixels");
+        text.setText("Android JNI checks passed\n\nGraphics Path   ·   2 curves\nDataStore   ·   2 shared updates\nBitmap   ·   8 threads, 64 pixels\nThread-local state   ·   9 threads");
         setContentView(text);
-        System.out.println("INTEL_JNI_OK answer=42 loads=1 registered=46 rejected=3 curves=2 counter=2 pixels=64 threads=8");
+        System.out.println("INTEL_JNI_OK answer=42 loads=1 registered=46 rejected=3 curves=2 counter=2 pixels=64 threads=8 tls=9");
     }
 
     private void checkCounter() {

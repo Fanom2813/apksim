@@ -18,6 +18,8 @@ unzip -p "$demo" lib/x86_64/libdatastore_shared_counter.so > "$out/lib/x86_64/li
 # padding byte in a private test copy. It must fail before JNI_OnLoad.
 cp "$out/lib/x86_64/libandroidx.graphics.path.so" "$out/lib/x86_64/libunreviewed.so"
 printf '\001' | dd of="$out/lib/x86_64/libunreviewed.so" bs=1 seek=15 conv=notrunc 2>/dev/null
+"${3:?NDK bin folder}/clang" --target=x86_64-linux-android30 -O2 -shared -fPIC -fstack-protector-all \
+  -Wall -Werror -o "$out/lib/x86_64/libtlsfixture.so" "$here/tlsfixture.c"
 cd "$out"
 "$bt/d8" --min-api 29 --lib "$platform" classes/dev/apksim/*/*.class classes/androidx/*/*/*.class
 "$bt/aapt2" link -I "$platform" --manifest "$here/AndroidManifest.xml" -o check.apk

@@ -177,6 +177,7 @@ build_base_cp() {
 # ahead without it. A source checkout builds it with scripts/train.sh.
 start_training() {
   local train_pid=""
+  [[ "${APKSIM_AUTO_TRAIN:-1}" != 0 ]] || return 0
   [[ -f "$ROOT/work/release" && "$OS" == Darwin && -z "${APKSIM_NOCACHE:-}" ]] || return 0
   read_aot_root
   [[ "$AOT_ROOT" != "$ROOT" ]] || return 0

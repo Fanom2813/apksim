@@ -48,6 +48,10 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/d8" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [[ ! -d "$ANDROID_NDK_HOME" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          fi
           scripts/intel-loader-check.sh "$RUNNER_TEMP/desktop/demo.apk"
           scripts/intel-jni/prepare.sh "$RUNNER_TEMP/desktop" "$RUNNER_TEMP/jni-preview"
           scripts/intel-jni/check.sh "$RUNNER_TEMP/jni-preview"

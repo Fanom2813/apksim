@@ -3,6 +3,13 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 export APKSIM_HOME="${APKSIM_PREVIEW_HOME:-$HOME/Library/Application Support/apksim-jni-preview}"
-export APKSIM_NO_PIN=1 APKSIM_NO_DEFAULTS=1 APKSIM_NOCACHE=1 APKSIM_STANDBY=0
+export APKSIM_NO_PIN=1 APKSIM_NO_DEFAULTS=1 APKSIM_AUTO_TRAIN=0 APKSIM_APK_AOT_AUTO=0 APKSIM_STANDBY=0
+# APKSIM_NOCACHE is reserved for internal training launches. It also
+# suppresses macOS sandbox setup, so never set it to skip background work.
+unset APKSIM_NOCACHE APKSIM_SANDBOXED
+if [[ "${1:-}" == --train ]]; then
+  export APKSIM_APK_AOT=0
+  exec "$root/engine/apksim" --train --headless
+fi
 if [[ $# == 0 ]]; then set -- "$root/check.apk"; fi
 exec "$root/engine/apksim" --window front "$@"

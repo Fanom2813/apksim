@@ -347,6 +347,15 @@ static void apply_rela(Module *m, const Rela *r) {
   uint32_t symi = (uint32_t)(r->info >> 32);
   uint64_t *where = (uint64_t *)at(m, m->base + r->offset);
   const Sym *sym = symi ? &((const Sym *)m->symtab)[symi] : NULL;
+#ifdef APKSIM_INTEL_JNI
+  // External TLS needs a different module's key. Refuse it rather than
+  // silently reading the current module's block.
+  if ((type == R_DTPMOD64 || type == R_DTPOFF64) &&
+      (!m->tls_key_ready || (sym && !sym->shndx))) {
+    m->unsupported_relocation = type;
+    return;
+  }
+#endif
   switch (type) {
     case 0:
       break;
@@ -493,7 +502,7 @@ static int map_tp_page(Module *m, size_t page) {
 
 #endif
 
-#if defined(__APPLE__) && defined(__x86_64__)
+#ifdef APKSIM_INTEL_JNI
 #include "intel_guard.h"
 #endif
 
@@ -1059,6 +1068,9 @@ Module *elf_load(const char *path, char *err, size_t errlen) { return load_in(0,
 Module *elf_load_for(uint64_t space, const char *path, char *err, size_t errlen) { return load_in(space, path, err, errlen); }
 
 static void free_module(Module *m) {
+#ifdef APKSIM_INTEL_JNI
+  if (m->tls_key_ready) pthread_key_delete(m->tls_key);
+#endif
   for (int i = 0; i < m->missing_count; i++) free(m->missing_seen[i]);
   free(m->missing_seen);
   free(m->dir);
@@ -1226,7 +1238,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
             " %ld instructions repointed\n", base_name, (unsigned long long)move_lo, (unsigned long long)move_hi, patched);
   }
 #endif
-#if defined(__APPLE__) && defined(__x86_64__)
+#ifdef APKSIM_INTEL_JNI
   if (intel_guard_page(m, file, st.st_size, page)) {
     munmap(file, st.st_size);
     free_module(m);
@@ -1304,6 +1316,19 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       m->tls_image = (const void *)at(m, base + ph[i].vaddr);
       m->tls_filesz = ph[i].filesz;
       m->tls_memsz = ph[i].memsz;
+#ifdef APKSIM_INTEL_JNI
+      // Create the key under the loader lock. No locking on guest TLS reads,
+      // and pthreads reclaim each thread's block at thread exit.
+      if (m->tls_key_ready || m->tls_filesz > m->tls_memsz || ph[i].align > _Alignof(max_align_t) ||
+          pthread_key_create(&m->tls_key, free) != 0) {
+        snprintf(err, errlen, APK_ENTRY ": unsupported TLS layout or no thread keys", base_name);
+        munmap(file, st.st_size);
+        free_module(m);
+        release_range(base, total, page);
+        goto done;
+      }
+      m->tls_key_ready = 1;
+#endif
     }
   }
   // Dependencies first: their symbols must be visible to our relocations.
@@ -1487,6 +1512,7 @@ void *tls_descriptor(Module *m, uint64_t offset) {
 }
 
 static char *tls_block(Module *m) {
+#ifndef APKSIM_INTEL_JNI
   if (!m->tls_key_ready) {
     pthread_mutex_lock(&load_lock);
     if (!m->tls_key_ready) {
@@ -1495,11 +1521,13 @@ static char *tls_block(Module *m) {
     }
     pthread_mutex_unlock(&load_lock);
   }
+#endif
   char *b = pthread_getspecific(m->tls_key);
   if (!b) {
     b = calloc(1, m->tls_memsz ? m->tls_memsz : 16);
+    if (!b) abort();
     if (m->tls_filesz) memcpy(b, m->tls_image, m->tls_filesz);
-    pthread_setspecific(m->tls_key, b);
+    if (pthread_setspecific(m->tls_key, b) != 0) abort();
   }
   return b;
 }

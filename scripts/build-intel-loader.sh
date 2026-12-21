@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 jdk="${JDK:-$(/usr/libexec/java_home)}"
 out="${1:?pass an absolute path for the output dylib}"
 [[ "$out" == /* ]]
-clang -O2 -DAPKSIM_INTEL_JNI -dynamiclib -I"$jdk/include" -I"$jdk/include/darwin" \
+inc="${2:?directory containing intel_guard_table.inc}"
+clang -I"$inc" -O2 -DAPKSIM_INTEL_JNI -dynamiclib -I"$jdk/include" -I"$jdk/include/darwin" \
   native/elfloader.c native/bionic_macos_x86.c native/linux/jnibridge_linux.c \
   native/jnigraphics.c native/assets.c native/alooper.c native/atrace.c -o "$out"
