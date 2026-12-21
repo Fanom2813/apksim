@@ -1,6 +1,5 @@
-// Loads Android ELF shared objects into this process: arm64 ones on macOS and arm64 Linux, x86_64 ones on x86_64
-// Linux. The CPU is the same, so code runs natively; what needs translating is the loader, the C library (bionic.c
-// on macOS, linux/bionic_linux.c on Linux), the thread pointer on arm64 and, on macOS, the variadic ABI.
+// Loads same-architecture Android ELF libraries. The x86_64 macOS port is currently
+// tested in isolation only. The production JNI and bionic bridges on macOS target arm64.
 #include "elfloader.h"
 
 #include <dlfcn.h>
@@ -416,7 +415,7 @@ static void apply_relr(Module *m, const uint64_t *r, size_t bytes) {
   }
 }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
 // On macOS Apple Silicon, EL0 cannot execute `mrs xN, CTR_EL0` inside NDK compiler-rt's __aarch64_sync_cache_range /
 // __clear_cache (used by libffi/JNA after emitting closure trampolines), causing SIGILL. Redirect both to
 // sys_icache_invalidate before the code segment becomes RX.
@@ -558,7 +557,7 @@ static void load_segment(uintptr_t base, const Phdr *p, const uint8_t *file, int
   memcpy((void *)seg, file + p->offset, p->filesz);
 }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
 // macOS on Apple Silicon maps memory in 16 KB pages and never makes a page writable and executable at once: mprotect
 // and mmap refuse RWX, and MAP_JIT memory is writable or executable per thread, never both (checked on macOS 26). A
 // library linked for 4 KB pages (an NDK before r27, -z max-page-size=4096) has 16 KB pages that hold the end of its
@@ -671,7 +670,7 @@ static void release_range(uintptr_t base, size_t total, size_t page) {
   if (arena_next == base + total + page) arena_next = base;
 }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
 // The dynamic section as dl_iterate_phdr's callers read it (DT_PLTGOT, DT_SYMTAB, ... plus dlpi_addr): entries that
 // hold addresses in the moved range get their new ones. Sizes, offsets and flags stay. Done once the loader has
 // finished reading the entries through at(), which expects the file's addresses.
@@ -1072,13 +1071,9 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     if (ph[i].type == PT_LOAD && ph[i].vaddr + ph[i].memsz > max_va) max_va = ph[i].vaddr + ph[i].memsz;
     if (ph[i].type == PT_DYNAMIC) dyn = &ph[i];
   }
-#ifdef __APPLE__
-  size_t page = 16384;
-#else
   size_t page = (size_t)sysconf(_SC_PAGESIZE);
-#endif
   size_t span = (max_va + page - 1) & ~(page - 1), total = span;
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
   uint64_t move_lo = 0, move_hi = 0, move_by = 0;
   int plan = plan_data_move(ph, phnum, page, span, &move_lo, &move_hi, &move_by);
   if (plan && !move_shared_data) {
@@ -1154,7 +1149,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   m->file_ino = (uint64_t)st.st_ino;
   m->base = base;
   m->size = total;
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
   if (move_by) {
     m->moved_lo = base + move_lo;
     m->moved_hi = base + move_hi;
@@ -1211,7 +1206,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   m->phdr_copy = malloc(sizeof(Phdr) * phnum * 2);
   memcpy(m->phdr_copy, ph, sizeof(Phdr) * phnum);
   m->phdr = m->phdr_copy;
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
   // dl_iterate_phdr's view (bionic.c) of moved data: what starts in the moved range is at its new address, and a
   // PT_LOAD the move cuts through becomes two, the part before it and the moved rest.
   if (move_by) {
@@ -1335,7 +1330,7 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
     crash_note_missing(m, base_name);
   }
   crash_notes_install();
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__aarch64__)
   if (m->moved_by) {
     move_dynamic_addresses(m, (uint64_t *)d);
     if (m->symtab) move_symbol_values(m);
