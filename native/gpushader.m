@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include "resample.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -551,6 +552,10 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_gpu_GpuNative_resampleCpu(JNIEnv *env
     colWx[x] = (uint16_t)((px - fx) * 256.0f + 0.5f);
   }
 
+  __typeof__(&scaleRowScalar) scaleRow = scaleRowScalar;
+#if defined(__x86_64__)
+  if (w >= 16 && __builtin_cpu_supports("avx2")) scaleRow = scaleRowAVX2;
+#endif
   for (int y = 0; y < h; y++) {
     float py = v0 + ((float)y + 0.5f) * dv - 0.5f;
     float fy = floorf(py);
@@ -559,23 +564,10 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_gpu_GpuNative_resampleCpu(JNIEnv *env
     if (y0 < 0) y0 = 0; else if (y0 > maxY) y0 = maxY;
     if (y1 < 0) y1 = 0; else if (y1 > maxY) y1 = maxY;
     uint32_t wy1 = (uint32_t)((py - fy) * 256.0f + 0.5f);
-    uint32_t wy0 = 256u - wy1;
     const uint8_t *r0 = src + (size_t)y0 * (size_t)srcRowBytes;
     const uint8_t *r1 = src + (size_t)y1 * (size_t)srcRowBytes;
     uint8_t *dst = out + (size_t)y * (size_t)w * 4;
-    for (int x = 0; x < w; x++) {
-      const uint8_t *p00 = r0 + colX0[x];
-      const uint8_t *p10 = r0 + colX1[x];
-      const uint8_t *p01 = r1 + colX0[x];
-      const uint8_t *p11 = r1 + colX1[x];
-      uint32_t wx1 = colWx[x];
-      uint32_t wx0 = 256u - wx1;
-      for (int ch = 0; ch < 4; ch++) {
-        uint32_t top = (uint32_t)p00[ch] * wx0 + (uint32_t)p10[ch] * wx1;
-        uint32_t bot = (uint32_t)p01[ch] * wx0 + (uint32_t)p11[ch] * wx1;
-        dst[x * 4 + ch] = (uint8_t)((top * wy0 + bot * wy1 + 32768u) >> 16);
-      }
-    }
+    scaleRow(r0, r1, dst, colX0, colX1, colWx, wy1, w);
   }
 
   if (colX0 != stackX0) free(colX0);

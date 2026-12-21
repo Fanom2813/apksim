@@ -11,7 +11,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: test "$(uname -m)" = x86_64
+      - name: Compare AVX2 and portable bitmap scaling
+        run: |
+          clang -O2 -Wall -Wextra scripts/resample-check.c -o "$RUNNER_TEMP/resample-check"
+          "$RUNNER_TEMP/resample-check"
       - run: scripts/setup.sh --no-train
+      - name: Collect runtime files for incremental updates
+        run: |
+          tar -czf "$RUNNER_TEMP/runtime-update.tar.gz" work/apksim.jar work/runtime/libgpushader.dylib work/runtime/libsimwindow.dylib
+          shasum -a 256 "$RUNNER_TEMP/runtime-update.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-update
+          path: ${{ runner.temp }}/runtime-update.tar.gz
+          if-no-files-found: error
       - run: |
           lipo work/runtime/libandroid_runtime.dylib -verify_arch x86_64
           scripts/package-release.sh 0.0.0-intel-managed
