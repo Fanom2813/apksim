@@ -7,8 +7,15 @@ mkdir -p "$ROOT/work/runtime"
 clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" \
   -framework Cocoa -framework QuartzCore -framework Metal -framework SceneKit -framework IOSurface -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework UniformTypeIdentifiers -framework AuthenticationServices \
   -o "$ROOT/work/runtime/libsimwindow.dylib.new" "$ROOT/native/simwindow.m" "$ROOT/native/canvas.m"
-# The Darwin ELF bridge contains ARM assembly. Intel builds support managed APKs only.
-if [[ "$(uname -m)" == arm64 ]]; then
+# The Android ELF loader and C library shim. Apple Silicon: native/jnibridge.c translates AAPCS64 variadics and
+# rawsyscalls.c handles Go's own system calls. Intel: Android x86_64 code and macOS share the System V convention, so
+# the Linux JNI bridge is used as is, the stack guard reads are rewritten as each library loads (intel_guard.h), and
+# bionic_x86.c has the system calls (docs/internals/native.md "Intel Macs").
+if [[ "$(uname -m)" != arm64 ]]; then
+clang -O2 -dynamiclib -Wno-deprecated-declarations -DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN -I"$JDK/include" -I"$JDK/include/darwin" \
+  -o "$ROOT/work/runtime/libelfloader.dylib.new" "$ROOT/native/elfloader.c" "$ROOT/native/bionic.c" "$ROOT/native/bionic_common.c" "$ROOT/native/bionic_libc.c" "$ROOT/native/bionic_sys.c" "$ROOT/native/bionic_wchar.c" "$ROOT/native/bionic_net.c" "$ROOT/native/bionic_events.c" "$ROOT/native/linux/jnibridge_linux.c" "$ROOT/native/jnigraphics.c" "$ROOT/native/assets.c" "$ROOT/native/alooper.c" "$ROOT/native/atrace.c" "$ROOT/native/crashnotes.c" "$ROOT/native/bionic_x86.c"
+  mv -f "$ROOT/work/runtime/libelfloader.dylib.new" "$ROOT/work/runtime/libelfloader.dylib"
+else
 clang -O2 -dynamiclib -Wno-deprecated-declarations -I"$JDK/include" -I"$JDK/include/darwin" \
   -o "$ROOT/work/runtime/libelfloader.dylib.new" "$ROOT/native/elfloader.c" "$ROOT/native/bionic.c" "$ROOT/native/bionic_common.c" "$ROOT/native/bionic_libc.c" "$ROOT/native/bionic_sys.c" "$ROOT/native/bionic_wchar.c" "$ROOT/native/bionic_net.c" "$ROOT/native/bionic_events.c" "$ROOT/native/jnibridge.c" "$ROOT/native/jnigraphics.c" "$ROOT/native/assets.c" "$ROOT/native/alooper.c" "$ROOT/native/atrace.c" "$ROOT/native/crashnotes.c" "$ROOT/native/rawsyscalls.c"
   mv -f "$ROOT/work/runtime/libelfloader.dylib.new" "$ROOT/work/runtime/libelfloader.dylib"

@@ -124,6 +124,17 @@ final class DeviceIdentity {
   }
 
   private static void buildFields() {
+    // An Intel Mac runs x86_64 libraries: an app that picks its native libraries by Build.SUPPORTED_ABIS (Flutter's
+    // loader, SoLoader) must be told so, not Robolectric's default. --build below can still change it.
+    if ("x86_64".equals(HostOs.apkAbi())) {
+      for (String[] abi : new String[][] {{"SUPPORTED_ABIS", "x86_64"}, {"SUPPORTED_64_BIT_ABIS", "x86_64"}, {"SUPPORTED_32_BIT_ABIS", ""}}) {
+        try {
+          setBuildField(abi[0], abi[1]);
+        } catch (RuntimeException | ReflectiveOperationException x) {
+          System.err.println("[apksim] " + abi[0] + ": " + x.getMessage());
+        }
+      }
+    }
     for (Map.Entry<String, String> e : buildOptions().entrySet()) {
       try {
         setBuildField(e.getKey(), e.getValue());

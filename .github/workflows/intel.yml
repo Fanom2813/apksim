@@ -19,7 +19,7 @@ jobs:
       - run: scripts/setup.sh --no-train
       - name: Collect runtime files for incremental updates
         run: |
-          tar -czf "$RUNNER_TEMP/runtime-update.tar.gz" work/apksim.jar work/runtime/libgpushader.dylib work/runtime/libsimwindow.dylib
+          tar -czf "$RUNNER_TEMP/runtime-update.tar.gz" work/apksim.jar work/runtime/libgpushader.dylib work/runtime/libsimwindow.dylib work/runtime/libelfloader.dylib
           shasum -a 256 "$RUNNER_TEMP/runtime-update.tar.gz"
       - uses: actions/upload-artifact@v4
         with:

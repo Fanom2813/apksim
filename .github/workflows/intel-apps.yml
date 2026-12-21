@@ -1,0 +1,45 @@
+name: Intel Mac apps
+# Builds the Intel runtime and launches real APKs headless, to see which run. Run it by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      releases:
+        description: 'GitHub release APKs to try, "owner/repo:glob" separated by spaces'
+        default: 'egoist/lorca:*android.apk egoist/MaskOn:*.apk'
+        required: true
+      seconds:
+        description: 'Seconds to let each app run'
+        default: '25'
+permissions:
+  contents: read
+jobs:
+  apps:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(uname -m)" = x86_64
+      - run: scripts/setup.sh --no-train
+      - name: Launch each APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASES: ${{ inputs.releases }}
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/apks" "$GITHUB_WORKSPACE/results"
+          for spec in $RELEASES; do
+            repo="${spec%%:*}" glob="${spec#*:}"
+            name="${repo//\//_}"
+            mkdir -p "$RUNNER_TEMP/apks/$name"
+            gh release download -R "$repo" -p "$glob" -D "$RUNNER_TEMP/apks/$name" --clobber || { echo "no APK for $spec"; continue; }
+            for apk in "$RUNNER_TEMP/apks/$name"/*.apk; do
+              echo "::group::$repo $(basename "$apk")"
+              scripts/intel-app-check.sh "$apk" "$GITHUB_WORKSPACE/results/$name" "$SECONDS_TO_RUN" || true
+              echo "::endgroup::"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-results
+          path: results
