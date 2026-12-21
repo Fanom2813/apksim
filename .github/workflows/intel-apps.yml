@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       releases:
-        description: 'GitHub release APKs to try, "owner/repo:glob" separated by spaces'
-        default: 'egoist/lorca:*android.apk egoist/MaskOn:*.apk'
+        description: 'GitHub release APKs to try, "owner/repo[@tag]:glob" separated by spaces'
+        default: 'egoist/lorca@mobile-v1.0.14:*.apk egoist/MaskOn:*.apk'
         required: true
       seconds:
         description: 'Seconds to let each app run'
@@ -20,20 +20,30 @@ jobs:
       - uses: actions/checkout@v4
       - run: test "$(uname -m)" = x86_64
       - run: scripts/setup.sh --no-train
-      - name: Launch each APK
+      - name: Download the APKs
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASES: ${{ inputs.releases }}
-          SECONDS_TO_RUN: ${{ inputs.seconds }}
         run: |
-          mkdir -p "$RUNNER_TEMP/apks" "$GITHUB_WORKSPACE/results"
+          mkdir -p "$RUNNER_TEMP/apks"
           for spec in $RELEASES; do
-            repo="${spec%%:*}" glob="${spec#*:}"
+            repo="${spec%%:*}" glob="${spec#*:}" tag=""
+            if [[ "$repo" == *@* ]]; then tag="${repo#*@}" repo="${repo%%@*}"; fi
             name="${repo//\//_}"
             mkdir -p "$RUNNER_TEMP/apks/$name"
-            gh release download -R "$repo" -p "$glob" -D "$RUNNER_TEMP/apks/$name" --clobber || { echo "no APK for $spec"; continue; }
-            for apk in "$RUNNER_TEMP/apks/$name"/*.apk; do
-              echo "::group::$repo $(basename "$apk")"
+            gh release download $tag -R "$repo" -p "$glob" -D "$RUNNER_TEMP/apks/$name" --clobber || echo "no APK for $spec"
+          done
+      # The APKs are untrusted code: this step has no token.
+      - name: Launch each APK
+        env:
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/results"
+          for dir in "$RUNNER_TEMP"/apks/*/; do
+            name="$(basename "$dir")"
+            for apk in "$dir"*.apk; do
+              [[ -f "$apk" ]] || continue
+              echo "::group::$name $(basename "$apk")"
               scripts/intel-app-check.sh "$apk" "$GITHUB_WORKSPACE/results/$name" "$SECONDS_TO_RUN" || true
               echo "::endgroup::"
             done

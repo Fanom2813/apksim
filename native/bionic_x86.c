@@ -5,6 +5,7 @@
 #error This file is only for x86_64
 #endif
 #include "elfloader.h"
+#include <jni.h>
 #include <errno.h>
 #include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
@@ -19,6 +20,15 @@
 int bionic_errno_to_android(int host);
 enum { A_EINVAL = 22, A_ENOSYS = 38, A_EAGAIN = 11, A_ETIMEDOUT = 110 };
 static long failed(void) { return -(long)bionic_errno_to_android(errno); }
+
+extern volatile int net_offline;  // bionic_net.c
+
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetOffline(JNIEnv *env, jclass c, jboolean offline) { net_offline = offline; }
+
+// 4 KB-aligned libraries with writable data on a 16 KB page are an Apple Silicon problem: Intel pages are 4 KB.
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv *env, jclass c, jboolean on) {
+  if (on) (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), "--move-shared-data is only supported on Apple Silicon");
+}
 
 // An alternate signal stack for a stack overflow report is an arm64-only feature here.
 void jt_alt_install(void) {}
