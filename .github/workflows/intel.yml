@@ -14,9 +14,9 @@ jobs:
       - run: scripts/setup.sh --no-train
       - run: |
           lipo -verify_arch x86_64 work/runtime/libandroid_runtime.dylib
-          scripts/package-release.sh 0.0.0-intel
+          scripts/package-release.sh 0.0.0-intel-managed
       - uses: actions/upload-artifact@v4
         with:
-          name: apksim-intel
+          name: apksim-intel-managed
           path: dist/*
           if-no-files-found: error

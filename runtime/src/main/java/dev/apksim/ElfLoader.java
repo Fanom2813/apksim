@@ -71,6 +71,9 @@ final class ElfLoader {
   private static synchronized Path extracted() throws IOException {
     if (libDir != null) return libDir;
     Path dir = libraryDir();
+    if (HostOs.MAC && !Files.exists(HostOs.runtimeLib("libelfloader"))) {
+      throw new UnsatisfiedLinkError("This macOS build does not support Android native libraries (.so)");
+    }
     System.load(HostOs.runtimeLib("libelfloader").toString());
     if (HostOs.MAC) {
       // Natives follow `network offline` too (native/bionic_net.c). Linux's shim has no network layer of its own.
