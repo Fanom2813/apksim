@@ -130,7 +130,8 @@ int bionic_errno_to_host(int android);
 int bionic_errno_to_android(int host);
 void *sys_lookup(const char *name);  // bionic_sys.c
 struct stat;
-void bionic_stat_to_android(const struct stat *host, void *android);  // bionic.c: into 128 bytes
+enum { ANDROID_STAT_SIZE = 144 };  // x86_64's; arm64's is 128
+void bionic_stat_to_android(const struct stat *host, void *android);  // bionic.c
 int *bionic_errno_location(void);                  // Android's errno, as __errno gives it
 void bionic_errno_restore(int host, int android);  // both copies as they were
 void raw_handler(int signal, void *handler, const void *caller);  // rawsyscalls.c: Linux's SIGSEGV or SIGBUS

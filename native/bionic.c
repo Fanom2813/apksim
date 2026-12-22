@@ -1164,6 +1164,17 @@ static long s_gettid(void) {
 
 // ---------------------------------------------------------------- files
 
+#ifdef __x86_64__
+typedef struct {
+  uint64_t st_dev, st_ino, st_nlink;
+  uint32_t st_mode, st_uid, st_gid, pad0;
+  uint64_t st_rdev;
+  int64_t st_size, st_blksize, st_blocks;
+  struct timespec st_atim, st_mtim, st_ctim;
+  int64_t pad3[3];
+} AStat;
+_Static_assert(sizeof(AStat) == 144 && offsetof(AStat, st_mode) == 24 && offsetof(AStat, st_size) == 48, "bionic's struct stat on x86_64");
+#else
 typedef struct {
   uint64_t st_dev, st_ino;
   uint32_t st_mode, st_nlink, st_uid, st_gid;
@@ -1174,6 +1185,8 @@ typedef struct {
   struct timespec st_atim, st_mtim, st_ctim;
   uint32_t unused4, unused5;
 } AStat;
+_Static_assert(sizeof(AStat) == 128, "bionic's struct stat on arm64");
+#endif
 
 static void to_astat(const struct stat *s, AStat *a) {
   memset(a, 0, sizeof *a);
@@ -1192,7 +1205,7 @@ static void to_astat(const struct stat *s, AStat *a) {
   a->st_ctim = s->st_ctimespec;
 }
 
-_Static_assert(sizeof(AStat) == 128, "bionic's struct stat on arm64");
+_Static_assert(sizeof(AStat) <= ANDROID_STAT_SIZE, "elfloader.h's size");
 void bionic_stat_to_android(const struct stat *s, void *a) { to_astat(s, a); }
 
 static int s_stat(const char *p, AStat *a) {
@@ -1221,6 +1234,12 @@ static int s_fstatat(int d, const char *p, AStat *a, int flags) {
   return r;
 }
 
+// The two open flags whose numbers differ (there, arm64's two are O_DIRECT and O_LARGEFILE).
+#ifdef __x86_64__
+enum { A_O_DIRECTORY = 0200000, A_O_NOFOLLOW = 0400000 };
+#else
+enum { A_O_DIRECTORY = 040000, A_O_NOFOLLOW = 0100000 };
+#endif
 static int map_open_flags(int a) {
   int d = a & 3;
   if (a & 0100) d |= O_CREAT;
@@ -1230,8 +1249,8 @@ static int map_open_flags(int a) {
   if (a & 02000) d |= O_APPEND;
   if (a & 04000) d |= O_NONBLOCK;
   if (a & 010000) d |= O_DSYNC;
-  if (a & 040000) d |= O_DIRECTORY;
-  if (a & 0100000) d |= O_NOFOLLOW;
+  if (a & A_O_DIRECTORY) d |= O_DIRECTORY;
+  if (a & A_O_NOFOLLOW) d |= O_NOFOLLOW;
   if (a & 02000000) d |= O_CLOEXEC;
   return d;
 }

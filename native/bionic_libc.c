@@ -194,7 +194,7 @@ static __thread WalkFn walk_fn;
 static int walked(const char *path, const struct stat *s, int type, struct FTW *f) {
   int a = type == FTW_F ? 0 : type == FTW_D ? 1 : type == FTW_DNR ? 2 : type == FTW_DP ? 3 : type == FTW_NS ? 4 : type == FTW_SL ? 5 : 6;
 #ifdef __APPLE__
-  uint64_t android[16] = {0};
+  uint64_t android[ANDROID_STAT_SIZE / 8] = {0};
   if (s && a != 4) bionic_stat_to_android(s, android);
   s = (const struct stat *)android;
 #endif

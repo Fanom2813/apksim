@@ -213,7 +213,12 @@ static int s_eventfd_write(int fd, uint64_t v) { return events_write(fd, &v, siz
 #define A_EPOLLET (1u << 31)
 #define A_EPOLL_CLOEXEC A_O_CLOEXEC
 
+#ifdef __x86_64__
+typedef struct __attribute__((packed)) { uint32_t events; uint64_t data; } AEpollEvent;
+_Static_assert(sizeof(AEpollEvent) == 12, "x86_64's struct epoll_event");
+#else
 typedef struct { uint32_t events; uint32_t pad; uint64_t data; } AEpollEvent;  // arm64: not packed
+#endif
 typedef struct { uint32_t events; unsigned char added, sock; } EpReg;
 typedef struct Epoll {
   int kq;
@@ -396,11 +401,10 @@ static int s_epoll_wait(int epfd, AEpollEvent *events, int maxevents, int timeou
       bits &= reg->events | A_EPOLLHUP | A_EPOLLERR;
       if (!bits) continue;
       int j = 0;
-      while (j < out && events[j].pad != (uint32_t)fd) j++;  // pad holds the fd until the end
+      while (j < out && (int)kev[j].ident != fd) j++;  // kev[j], read already, holds the fd of events[j]
       if (j == out) {
-        events[out].events = 0;
-        events[out].pad = (uint32_t)fd;
-        events[out].data = (uint64_t)(uintptr_t)kev[i].udata;
+        events[out] = (AEpollEvent){.data = (uint64_t)(uintptr_t)kev[i].udata};
+        kev[out].ident = (uintptr_t)fd;  // out <= i
         out++;
       }
       events[j].events |= bits;
@@ -415,7 +419,6 @@ static int s_epoll_wait(int epfd, AEpollEvent *events, int maxevents, int timeou
     if (out || n == 0 || !ep) break;
     if (timeout >= 0 && now_ms() >= deadline) break;
   }
-  for (int i = 0; i < out; i++) events[i].pad = 0;
   if (kev != stackbuf) free(kev);
   return out;
 }

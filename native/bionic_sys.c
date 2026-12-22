@@ -40,7 +40,11 @@ static int s_uname(AUtsname *u) {
   strlcpy(u->nodename, "localhost", sizeof u->nodename);
   strlcpy(u->release, "6.6.0-apksim", sizeof u->release);
   strlcpy(u->version, "#1 SMP PREEMPT", sizeof u->version);
+#ifdef __x86_64__
+  strlcpy(u->machine, "x86_64", sizeof u->machine);
+#else
   strlcpy(u->machine, "aarch64", sizeof u->machine);
+#endif
   strlcpy(u->domainname, "(none)", sizeof u->domainname);
   return 0;
 }

@@ -503,6 +503,8 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
   hooks arm64 keeps in `jnibridge.c`/`rawsyscalls.c` (the offline switch, the AAudio switch, `jt_alt_install`, `linux_syscall` by x86_64 number: gettid, futex, getrandom).
 - `bionic.c`'s variadic thunks build a System V `va_list` (register save area, `gp_offset`/`fp_offset`, overflow area) instead of AAPCS64's;
   `AVaList`, `va_gr` and `va_fp` hide the difference.
+- What Android x86_64 lays out or numbers differently from arm64 has its own branch: `struct stat` (144 bytes, `st_nlink` before `st_mode`),
+  `struct epoll_event` (packed, 12 bytes), `O_DIRECTORY` and `O_NOFOLLOW`, `uname`'s machine.
 - Bionic's stack protector reads its guard at `%fs:0x28`. Darwin keeps thread data in GS and leaves FS zero, so each library's executable
   segments are scanned at load for the exact 9-byte forms (`64 REX op modrm 25 28 00 00 00`, op = mov, sub, xor, cmp) and each is rewritten to a
   RIP-relative operand at the module's read-only guard page (`intel_guard.h`, `intel_guard_scan`). The restricted preview
