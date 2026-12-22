@@ -129,6 +129,8 @@ int bionic_host_has(const char *name);  // whether that switch finds it
 int bionic_errno_to_host(int android);
 int bionic_errno_to_android(int host);
 void *sys_lookup(const char *name);  // bionic_sys.c
+struct stat;
+void bionic_stat_to_android(const struct stat *host, void *android);  // bionic.c: into 128 bytes
 int *bionic_errno_location(void);                  // Android's errno, as __errno gives it
 void bionic_errno_restore(int host, int android);  // both copies as they were
 void raw_handler(int signal, void *handler, const void *caller);  // rawsyscalls.c: Linux's SIGSEGV or SIGBUS
@@ -148,6 +150,20 @@ void crash_notes_install(void);                              // macOS: say why a
 // jnigraphics.c: libjnigraphics (AndroidBitmap_*), through dev.apksim.NativeBitmaps. Init takes a JNIEnv *.
 void jnigraphics_init(void *env);
 void *jnigraphics_lookup(const char *name);
+// And GL, in the context made current through Java's EGL (dev.apksim.gl.Gl), called by missing_stub's gl* stubs. A call:
+// gles_target, NULL where this thread has no real context; gles_enter with what the caller passed; the function, with x
+// and the first of out; gles_unlock when gles_enter said it locked.
+#ifdef __x86_64__
+enum { STUB_REGISTERS = 6 };
+#else
+enum { STUB_REGISTERS = 8 };
+#endif
+enum { GLES_STACK = 10 };  // stack arguments of a call: glCopyImageSubData has 15 in all, 9 of them there on x86_64
+typedef struct { _Atomic(void *) fn; const char *args; char waits; } GlesCall;  // what gles_target found out for a name
+void *gles_target(const char *name, GlesCall *call);
+int gles_enter(const GlesCall *call, uint64_t *x, const uint64_t *stack, uint64_t *out);
+void gles_unlock(void);
+int gles_has(const char *name);  // whether the real GLES Java has loaded, if any, has this function (NULL: whether there is one)
 // assets.c: libandroid's AAssetManager_*, AAsset_*, AAssetDir_*, through dev.apksim.NativeAssets. Init takes a JNIEnv *.
 void assets_init(void *env);
 void *assets_lookup(const char *name);

@@ -12,6 +12,7 @@ void *missing_stub(const char *name) {
 }
 
 int bionic_host_has(const char *name) { return 0; }
+int aaudio_enabled(void) { return 0; }
 static int no_atfork(void (*a)(void), void (*b)(void), void (*c)(void), void *d) { return -1; }
 extern int __cxa_atexit(void (*)(void *), void *, void *);
 extern void __cxa_finalize(void *);

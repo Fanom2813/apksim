@@ -27,6 +27,10 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv 
                            "--move-shared-data is only supported on Apple Silicon");
 }
 
+// No AAudio in this backend either.
+int aaudio_enabled(void) { return 0; }
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jclass cls, jboolean on) {}
+
 extern int __cxa_atexit(void (*)(void *), void *, void *);
 extern void __cxa_finalize(void *);
 static int unsupported_atfork(void (*a)(void), void (*b)(void), void (*c)(void), void *d) {

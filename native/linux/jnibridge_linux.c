@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "../elfloader.h"
+#include "../jninames.h"
 
 static JavaVM *vm;
 static char search[1024];
@@ -18,22 +19,46 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetFallthrough(JNIEnv *en
 }
 
 // Native code asks the app's class loader for classes by JNI name: libwebrtc for "[I" before any call to a Java
-// VideoEncoder. ART's loadClass takes slashes and array descriptors, the JDK's throws, so as on the Mac
-// ClassLoader.loadClass(String) goes through ElfLoader.loadFromNative, which changes only the app loader's lookup.
+// VideoEncoder. ART's loadClass takes slashes and array descriptors, the JDK's throws, so as on the Mac the calls of
+// ClassLoader.loadClass go through JniNames, for the app's loader and those it wrote (../jninames.h).
 static jclass elf_loader;
-static jmethodID load_class, load_from_native;
 static jobject(JNICALL *call_object_method_v)(JNIEnv *, jobject, jmethodID, va_list);
-
-static jobject (JNICALL *call_object_method_a)(JNIEnv *, jobject, jmethodID, const jvalue *);
+static jobject(JNICALL *call_object_method_a)(JNIEnv *, jobject, jmethodID, const jvalue *);
+static jobject(JNICALL *call_nonvirtual_object_method_v)(JNIEnv *, jobject, jclass, jmethodID, va_list);
+static jobject(JNICALL *call_nonvirtual_object_method_a)(JNIEnv *, jobject, jclass, jmethodID, const jvalue *);
 
 static jobject JNICALL s_call_object_method_a(JNIEnv *env, jobject o, jmethodID m, const jvalue *args) {
-  if (m == load_class) return (*env)->CallStaticObjectMethod(env, elf_loader, load_from_native, o, args[0].l);
+  jobject found;
+  if (jni_names_loads(m) && jni_names_load(env, o, m, 0, args, &found)) return found;
   return call_object_method_a(env, o, m, args);
 }
 
+static jobject JNICALL s_call_nonvirtual_object_method_a(JNIEnv *env, jobject o, jclass c, jmethodID m, const jvalue *args) {
+  jobject found;
+  if (jni_names_loads(m) && jni_names_load(env, o, m, 1, args, &found)) return found;
+  return call_nonvirtual_object_method_a(env, o, c, m, args);
+}
+
+// jni_names_load for a va_list, which is left as it was for the call the caller may still make.
+static int load_v(JNIEnv *env, jobject o, jmethodID m, int nonvirtual, va_list args, jobject *found) {
+  va_list copy;
+  va_copy(copy, args);
+  jvalue values[2] = {{.l = va_arg(copy, jobject)}};
+  if (jni_names_resolves(m)) values[1].z = (jboolean)va_arg(copy, int);
+  va_end(copy);
+  return jni_names_load(env, o, m, nonvirtual, values, found);
+}
+
 static jobject JNICALL s_call_object_method_v(JNIEnv *env, jobject o, jmethodID m, va_list args) {
-  if (m == load_class) return (*env)->CallStaticObjectMethod(env, elf_loader, load_from_native, o, va_arg(args, jobject));
+  jobject found;
+  if (jni_names_loads(m) && load_v(env, o, m, 0, args, &found)) return found;
   return call_object_method_v(env, o, m, args);
+}
+
+static jobject JNICALL s_call_nonvirtual_object_method_v(JNIEnv *env, jobject o, jclass c, jmethodID m, va_list args) {
+  jobject found;
+  if (jni_names_loads(m) && load_v(env, o, m, 1, args, &found)) return found;
+  return call_nonvirtual_object_method_v(env, o, c, m, args);
 }
 
 static jobject JNICALL s_call_object_method(JNIEnv *env, jobject o, jmethodID m, ...) {
@@ -44,8 +69,17 @@ static jobject JNICALL s_call_object_method(JNIEnv *env, jobject o, jmethodID m,
   return r;
 }
 
-// FindClass in a library's JNI_OnLoad asks the class loader the library is loaded for (ART does; HotSpot asks that of the
-// Java code calling, which is ElfLoader's, the app's). Set only while a library of another loader's runs its JNI_OnLoad.
+static jobject JNICALL s_call_nonvirtual_object_method(JNIEnv *env, jobject o, jclass c, jmethodID m, ...) {
+  va_list args;
+  va_start(args, m);
+  jobject r = s_call_nonvirtual_object_method_v(env, o, c, m, args);
+  va_end(args);
+  return r;
+}
+
+// During JNI_OnLoad use the library's loader, including for the app. HotSpot FindClass
+// initializes the target, which can deadlock against a second class initializer loading
+// this library. ElfLoader.findFromNative resolves without initialization as ART does.
 static __thread jobject onload_loader;
 static jmethodID find_from_elf;
 static jclass (JNICALL *find_class)(JNIEnv *, const char *);
@@ -65,12 +99,9 @@ static void install_class_lookup(JNIEnv *env, jclass cls) {
   jvmtiEnv *jvmti;
   jniNativeInterface *table;
   if ((*vm)->GetEnv(vm, (void **)&jvmti, JVMTI_VERSION_1_2) != JNI_OK) return;
-  jclass loader = (*env)->FindClass(env, "java/lang/ClassLoader");
   elf_loader = (*env)->NewGlobalRef(env, cls);
-  load_from_native = (*env)->GetStaticMethodID(env, cls, "loadFromNative", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;");
-  load_class = (*env)->GetMethodID(env, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
   find_from_elf = (*env)->GetStaticMethodID(env, cls, "findFromNative", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;");
-  if (load_from_native && find_from_elf && load_class && (*jvmti)->GetJNIFunctionTable(jvmti, &table) == JVMTI_ERROR_NONE) {
+  if (jni_names_init(env) && find_from_elf && (*jvmti)->GetJNIFunctionTable(jvmti, &table) == JVMTI_ERROR_NONE) {
     call_object_method_a = table->CallObjectMethodA;
     table->CallObjectMethodA = s_call_object_method_a;
     call_object_method_v = table->CallObjectMethodV;
@@ -78,6 +109,11 @@ static void install_class_lookup(JNIEnv *env, jclass cls) {
     find_class = table->FindClass;
     table->FindClass = s_find_class;
     table->CallObjectMethodV = s_call_object_method_v;
+    call_nonvirtual_object_method_a = table->CallNonvirtualObjectMethodA;
+    table->CallNonvirtualObjectMethodA = s_call_nonvirtual_object_method_a;
+    call_nonvirtual_object_method_v = table->CallNonvirtualObjectMethodV;
+    table->CallNonvirtualObjectMethodV = s_call_nonvirtual_object_method_v;
+    table->CallNonvirtualObjectMethod = s_call_nonvirtual_object_method;
     (*jvmti)->SetJNIFunctionTable(jvmti, table);
     (*jvmti)->Deallocate(jvmti, (unsigned char *)table);
   }
@@ -118,7 +154,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
     jint (*onload)(JavaVM *, void *) = elf_find(m, "JNI_OnLoad");
     if (onload) {
       jobject outer = onload_loader;
-      onload_loader = space ? loader : NULL;
+      onload_loader = loader;
       jint version = onload(vm, NULL);
       onload_loader = outer;
 #ifdef __APPLE__

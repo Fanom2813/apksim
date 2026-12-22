@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- AudioRecordProbeTest: synthetic microphone capture probe with RECORD_AUDIO granted and denied. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
@@ -221,6 +223,15 @@
                 <data android:scheme="apksim" android:host="edittext" />
             </intent-filter>
         </activity>
+        <!-- apksim://frame-order: what runs first, a frame's drawing or a message posted in the frame (issue 1079). -->
+        <activity android:name=".FrameOrderActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="frame-order" />
+            </intent-filter>
+        </activity>
         <!-- apksim://popup-trace: a Trace section begun twice, and taps outside a non-focusable popup (issue 52). -->
         <activity android:name=".PopupTraceActivity" android:exported="true">
             <intent-filter>
@@ -264,6 +275,14 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="apksim" android:host="signin-callback" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".RotaryActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="rotary" />
             </intent-filter>
         </activity>
         <!-- apksim://view-animations: a fragment replace with animations and an AlphaAnimation (issue 475). -->
@@ -518,6 +537,30 @@
         </activity>
         <!-- For apksim's activity option (.SecondAlias): an alias keeps its own name as the intent's component (no filter: nothing else reaches it). -->
         <activity-alias android:name=".SecondAlias" android:targetActivity=".SecondActivity" android:exported="false" />
+        <!-- Links for test automation (issue 1046; adb-check.py): `home` and `item` for am start and other apps, not web
+             pages; `web` for both; `nodefault` for no implicit start; `late` accepted only by the second filter for it. -->
+        <activity-alias android:name=".QaLinks" android:targetActivity=".SecondActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <data android:scheme="apksim-qa" />
+                <data android:host="nodefault" />
+                <data android:host="late" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="apksim-qa" />
+                <data android:host="home" />
+                <data android:host="item" />
+                <data android:host="late" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim-qa" android:host="web" />
+            </intent-filter>
+        </activity-alias>
         <!-- App Links for DomainVerificationManager: only the first filter's two domains count (SystemServiceManagersTest). -->
         <activity-alias android:name=".WebLinks" android:targetActivity=".SecondActivity" android:exported="false">
             <intent-filter android:autoVerify="true">

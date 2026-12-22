@@ -55,9 +55,13 @@ same names, with each phone's punch-hole camera reported to the app as its displ
 
 - **What the app sees:** `isScreenRound`, watch UI mode and `android.hardware.type.watch`.
 - **Input:** the wheel is the crown (rotary input; `rotary N`), and `key STEM_1`, `STEM_2` and `STEM_PRIMARY` are
-    the buttons.
+    the buttons. Positive `rotary N` scrolls down, negative scrolls up. Apps can query the crown through
+    `InputDevice` and read its `AXIS_SCROLL` range. Use `rotary 1 4 30` for four turns at least 30 ms apart
+    (default interval 20 ms).
 - **Ambient mode:** `ambient on|off` enters it through a stand-in `com.google.android.wearable` library.
-- **Shape:** `serve` streams the frame with the corners cleared; the Mac window shows a square.
+- **Shape:** On round watches, `shot watch.png` and first-frame `--shot watch.png` save a PNG with transparent
+    corners, using the same circle as `serve`. Use `shot --raw watch.png` to keep the full rectangular frame
+    for existing screenshot baselines. The Mac window stays square.
 
 Density is 2 (xhdpi) unless given (the named phones and folds have their own). You can also switch devices while the app runs, from the Device menu or with the
 `device` command.
@@ -296,8 +300,8 @@ never come.
 |---|---|
 | `--timeout SEC`, `--anr-timeout N` | End the run with status 124 after SEC seconds; end it with status 11 and every thread's stack when the main thread does not answer for N seconds (default 5, 0 off). See [Exit Statuses](exit-statuses.md) |
 | `--max-fps N` | At most N frames a second (1-120), not the display's rate |
-| `--video on\|blank\|off` | `blank`: players play at their pace but nothing is decoded or drawn (TextureViews stay empty). `off`: no video decoders are listed, as on a device without them. Launch only for `off` |
-| `--audio on\|mute\|off` | `mute` keeps the timing and plays silence; `off` lists no AAC or MP3 decoders |
+| `--video on\|blank\|off` | `blank`: players play at their pace but nothing is decoded or drawn (TextureViews stay empty). `off`: no video decoders or encoders are listed, as on a device without them. Launch only for `off` |
+| `--audio on\|mute\|off` | `mute` keeps the timing and plays silence; `off` lists no AAC, MP3 or Opus codecs |
 | `--anim-scale N` | The animator duration scale from the start: 0 jumps animations to their end, 10 slows them. In test runs it is set again at each test's setup |
 | `--ui-inspect names,recompositions,attributes` | Turn on parts of the [UI inspection](ui-inspection.md) before the first screen: composables' names and call sites, recomposition counts, views' XML attributes. Without it each is a control command followed by `recreate` |
 | `--gles on\|off` | Offscreen GLES (on in test runs by default; off falls back to Robolectric's stand-ins) |

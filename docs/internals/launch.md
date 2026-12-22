@@ -6,6 +6,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 ## The launcher
 - Mac launches default to `--window canvas` (mac-window.md). The launcher passes `-Dapksim.owner` on every
   hand-off, even for `--headless` (`ctl.py list`). A standby's environment belongs to an earlier caller.
+  The same applies to `APKSIM_CANVAS_PREVIEW` (`apksim.canvasPreview`, default local, 1 permits sending previews to the host, 0 disables all previews for this run).
   `APKSIM_OWNER` takes precedence, then T3 Code with the agent when known, Codex, Claude Code or Cursor,
   else Local. At most the last eight characters of a thread or session ID go in the label. Beam passes an empty owner.
 - `apksim compat [--json] APP.apk` runs scripts/compat.py under isolated Python 3 after handing off to a
@@ -432,7 +433,8 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
 - `FrameworkFlattener` (B2, `scripts/build.sh` -> `work/runtime/android-all-flat.jar`): offline ASM rewriter that
   flattens unshadowed non-native `invokedynamic` trampolines (97%), reflective `<clinit>` trampolines, and unshadowed-
   hierarchy `$$robo$init()` sites (using `InvokeDynamicSupport.NO_SHADOW`), stamp-cached and toggleable with
-  `APKSIM_FLAT_FRAMEWORK=0`. `package-release.sh` and `docker/Dockerfile` strip duplicate `*.class` from
+  `APKSIM_FLAT_FRAMEWORK=0`. It also redirects the framework's calls into JDK internals to `JdkInternals`
+  (robolectric-overrides.md). `package-release.sh` and `docker/Dockerfile` strip duplicate `*.class` from
   `android-all-instrumented-*.jar`. With B2, cold launches and standbys default to `-XX:TieredStopAtLevel=1` (matching
   C2's 120 fps with lower CPU/memory; `APKSIM_STANDBY_C2=1` restores C2 on standbys, `--jvm -XX:TieredStopAtLevel=4` on
   cold). `scripts/relocate-libs.java` also strips per-entry SHA-256 digest blocks from `META-INF/MANIFEST.MF` (such as
@@ -463,7 +465,9 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   -XX:+UseCompactObjectHeaders` (JEP 450 on JDK 24 grew `app.aot` from 101 to 105 MB and its RW dirty mapping from 31
   to 35 MB, raising standby footprint 111 → 114 MB).
 - Per-APK AOT cache (`ApkAot`, `apksim --build-apk-aot [--background] [--wait-pid PID] [--test TEST.apk] APK`, PR 830): a second JDK AOT
-  cache per APK, in `STATE/cache/cds/KEY.{jar,aot,stamp}` (KEY: the APK's inode, size and mtime; the stamp holds the
+  cache per APK, in `STATE/cache/cds/KEY.{jar,aot,stamp}` (KEY: the APK's inode, size and mtime, digits only, or no
+  cache: `apk_cds_info` calls `/usr/bin/stat` by its path on a Mac, as GNU coreutils' `stat -f` ahead of it in PATH
+  gave file system text for a name and no cache was ever built, issue 1113; the stamp holds the
   folder, the runtime jar's, flattened framework jar's and `app.aot`'s stat, and the class path, any change
   invalidating it). `ApkAot` takes the APK's startup hints (`PKG.classes`, recorded before the first frame by
   `AppClasses`; one sandboxed `--no-network --fresh --exit-after-first-frame` launch makes them if missing) and their

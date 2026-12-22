@@ -20,7 +20,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   have a `libfoo.so` beside the app's; what one needs (`DT_NEEDED`, `dlopen` by name, imports) is its loader's first
   and then the app's, and nothing of a plugin's answers for the app (`elf_find_visible`, `needed_by`). Its classes'
   natives are bound in that loader, and `FindClass` in its `JNI_OnLoad` asks that loader (`s_find_class`, both JNI
-  tables). A file one living loader has open is refused to another with ART's words, "Shared library … already opened by
+  tables). This includes the default app loader in space 0. While JNI_OnLoad runs, the bridge looks up classes
+  without initializing them. Eager initialization can block on a worker that is itself waiting for the same
+  library (merged React Native libraries). NativeLoaderTest checks that FindClass leaves OnLoadProbe uninitialized.
+  A file one living loader has open is refused to another with ART's words, "Shared library … already opened by
   ClassLoader …". A library inside an archive (`plugin.apk!/lib/ABI/libfoo.so`) must be stored, as on a device, and is
   copied with its neighbours to the process's scratch folder. Nothing is unloaded. Checked by `DexLoadingTest` on
   `pluginfixture.c`.
@@ -83,11 +86,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   return address, `jt_return`. Checking only for an address in the ELF arena missed these calls: clang had already
   restored HotSpot's return address, and HotSpot read the stack as a jobject instead of the argument register
   (issue 814, SIGBUS in VtableBlob). The 16,384 entry stubs are shared by target and stack layout across repeated
-  registrations. As before, signatures with more than 48 stack arguments bypass adaptation. For the JVM app loader and the current Context’s PathClassLoader,
-  all three JNI forms of `CallObjectMethod` for `ClassLoader.loadClass(String)` use `ElfLoader.loadFromNative` to accept
-  slash-separated names and array descriptors without initializing the class. Custom loaders keep their own lookup.
-  `jnibridge_linux.c` does the same with those three slots of HotSpot's JNI table (libwebrtc asks for `[I` before it calls
-  any Java `VideoEncoder`, and aborts without it); the A form takes its name from the first jvalue.
+  registrations. As before, signatures with more than 48 stack arguments bypass adaptation. All three JNI forms of `CallObjectMethod` and of
+  `CallNonvirtualObjectMethod` (issue 1097) for `ClassLoader.loadClass(String)` and `loadClass(String, boolean)` go
+  through `jninames.h` to `JniNames`: slash-separated names and array descriptors for any loader, without initializing
+  the class (translator-and-caches.md "Class names with slashes"). A call that is not virtual runs ClassLoader's own
+  method and skips the loader's override, as in JNI. Any other name keeps HotSpot's call, but for the virtual
+  `loadClass(String)`, which is always `JniNames.load`'s. `jnibridge_linux.c` includes the same file and puts it in
+  those six slots of HotSpot's JNI table (libwebrtc asks for `[I` before it calls
+  any Java `VideoEncoder`, and aborts without it); the A forms take the arguments from the jvalues, the second only for the overload that has one.
   An ARM64 split APK failed before its first frame when this path sent a slashed class name to HotSpot.
   `NativeLoaderTest.tailCallFromNativeToClassLoader` (the arm64
   fixture ends in `br x4`) and `nativeEntryRebuildsStackArguments` cover both entry paths.
@@ -253,6 +259,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     `isspace(0xa0)` are true for a byte, in "C" its `towupper` and `wcwidth` know ASCII only; `strcoll`, `glob` and `strftime`
     sort and name days in the user's language. Byte classes are ASCII here, wide ones Unicode's, the order `strcmp`'s, the
     names English, and the `*_l` functions ignore their locale, as bionic's do (glibc's crash on `LC_GLOBAL_LOCALE`).
+    The legacy ELF data symbol `_ctype_` stores a pointer to the byte classification table. An older GNU C++ runtime
+    dereferences that symbol during stream parsing. `native-stubs-check.py` reads it the same way and checks the masks.
     `MB_CUR_MAX` is 4. Not done: `%ls` and `%s` of the wide formats on Linux.
   - *Static mutex initialisers on x86_64 Linux*: `PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP` has the type in glibc's lock
     word, so the first lock waited for ever. `host_mutex` (`bionic_linux.c`) moves it to where glibc has it.
@@ -271,7 +279,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   EGL diagnostic and exit 10. Before, Impeller used a NULL config after the EGL stubs failed (SIGSEGV).
   Other missing imports include
   `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch` (Dart's `FileSystemEntity.watch`);
-  in some apps also `__poll_chk`, `sched_getcpu` and `libvulkan.so`'s
+  in some apps also `__poll_chk` and `libvulkan.so`'s
   `vk*` (tu-expense's llama.cpp libraries). Android's font files for Skia (`/system/etc/fonts.xml`) are C2.
 - `elfloader.c` logs, once per library as it loads, the imports nothing implements (neither another loaded library,
   the shim nor a `host-same` row of the census): `[apksim] lib/arm64-v8a/NAME.so: N imports have no implementation: a, b, c` (names
@@ -285,22 +293,29 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   return an error number, 0.0 in d0 for all, else -1 with errno ENOSYS; a variable (`SL_IID_*`, `AMEDIAFORMAT_KEY_*`)
   reads as NULL. The kinds are `native/ndk_returns.h`, a sorted table `scripts/gen-ndk-returns.py` makes from the NDK's
   headers and stub libraries (rerun it for a new NDK; names whose failure is the default are not in it, and an
-  undeclared `gl*`/`egl*` name is 0). Stubs also zero what callers read unasked: one value of `glGetIntegerv` and its kin, the
+  undeclared `gl*`/`egl*` name is 0, and `UNDECLARED_POINTERS` there has the names no header declares that return a pointer, `__memrchr_chk` say). Stubs also zero what callers read unasked: one value of `glGetIntegerv` and its kin, the
   names of `glGen*`, `eglInitialize`'s version, `eglChooseConfig`'s count (`outs`). `eglGetError` is EGL_NOT_INITIALIZED
-  once after a failed EGL stub, then EGL_SUCCESS, so a loop until EGL_SUCCESS ends. One slot per name, 512 for the process; names past them
+  once after a failed EGL stub, then EGL_SUCCESS, so a loop until EGL_SUCCESS ends. A `gl*` stub calls the real function instead on a
+  thread where Java has made a context of a real GLES current (rendering.md "GLES"). One slot per name, 1024 for the process; names past them
   share a stub per kind that still logs, without the name or the zeroing. Before, every stub returned -1 (a pointer an
   app read through: issue 897, `glGetStringi` then `strlen`; a `while (glGetError())` without end), each importing
-  library took a slot of its own, and past 512 the import was NULL. Checks: `scripts/native-stubs-check.py` (the
+  library took a slot of its own, and past the last (512 then) the import was NULL. Checks: `scripts/native-stubs-check.py` (the
   library loaded in Python; first in `native-loader-check.sh`), `missingfixture.c` / `NativeLoaderTest.missingImportsFailAsTheFunctionDoes`.
 - `dlopen` (`bionic_common.c`) fails for a library that is not there: NULL, with bionic's message in `dlerror`. In
   order: a loaded library of that base name; the APK's own; a handle for the NDK's public libraries (`is_system_lib`; by
   name, or under /system or /apex), whose `dlsym` finds the shim's and host's functions ahead of an app library's of the
   same name. `RTLD_NOLOAD` (4) loads nothing. Libraries nothing here implements a function of
-  (`elf_system_lib`: Vulkan, AAudio, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync,
+  (`elf_system_lib`: Vulkan, AAudio by default, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync,
   nativewindow) are NULL to dlopen, with a line on stderr, since an app that probes for one has another path, and still
   load as a DT_NEEDED, with stubs (the APK's own copy first). Before, every name gave a handle. EGL and GLES keep
-  theirs (`glGetString` and `eglGetCurrentContext` work). `libcfixture.c` `dlopen`,
+  theirs (`dlsym` finds `glGetString` and `eglGetCurrentContext`, and the other `gl*` functions once Java has a real context: rendering.md "GLES"). `libcfixture.c` `dlopen`,
   `unimplemented`.
+- On macOS, `APKSIM_AAUDIO=1` exposes `libaaudio.so` and reports SDK 37 to native property queries so Oboe can
+  open a shared output callback stream. `native/aaudio.c` adapts mono/stereo PCM16 or float blocks to the default
+  AudioUnit output, with the unit muted. The first non-silent block is logged before volume control. This path
+  needs an output device. Recording, blocking writes and OpenSL ES are unsupported. The launcher sends
+  `apksim.aaudio` on every Mac launch. ElfLoader sets the native flag before loading a library so the app gets
+  its own setting even when the standby process inherited a different environment.
 - Structs and numbers that differ on the Mac, reached by name before (`bionic_sys.c`, `bionic_wchar.c`; `libcfixture.c`
   has guard bytes after each struct): `uname` (1280 bytes there, 390 here: Luanti 5.18.1 of the corpus ended with "stack
   corruption detected"; it gets further now and stops at EGL) answers as `adb shell uname -a`; `statfs`/`statvfs` and
@@ -324,6 +339,31 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   ended in a negative length, `%.*s` read up to the NUL), and `fprintf` has no 4 KB limit any more. `ptrace` is 0 for PTRACE_TRACEME (macOS's 0 is PT_TRACE_ME, which
   stops the process at signals) and EPERM otherwise; on Linux PTRACE_TRACEME is 0 too, in the app's process only (the
   launcher would be its tracer and the first signal would stop it), and the rest is the kernel's. `%ls` of other than ASCII on Linux is glibc's, by the process's locale.
+- The processors' files (issue 1045, Mac only): ONNX Runtime 1.22 ended the process as its library loaded. Its static
+  initializer asks cpuinfo (XNNPACK's and PyTorch's too) about the processors and logs a failure before any logger exists;
+  that throws, and nothing catches it. cpuinfo gives up without `/sys/devices/system/cpu/possible` and `present`, and then
+  without `/proc/cpuinfo`: each alone still ended it. `libdevicepaths` answers for both now (storage-and-device.md
+  "The processors' files"). Checked with ONNX Runtime 1.22.0 (1.22.2 is not on Maven Central) in a throwaway app that runs a
+  matrix product on XNNPACK: exit 134 before, the right answer after. The missing imports of the
+  same log were not the cause (with them stubbed it runs), and are there now:
+  - `sched_getcpu` and the getcpu system call (the processor macOS names, below sysconf's count); `lroundl`, `llroundl`
+    (x86_64 Linux too: a long double is an IEEE quad); `nftw`, `ftw` and their 64 forms on both hosts (the callback gets
+    bionic's `struct stat`, and bionic's FTW_ numbers, where glibc has others).
+  - `process_vm_readv` and `process_vm_writev`, and their system calls 270 and 271, for the process's own memory (another
+    process: EPERM). libunwind asks this way whether an address can be read: EFAULT, not a fault. Newer ones, and Abseil,
+    ask `rt_sigprocmask` with a `how` of ~0: EFAULT for an address that cannot be read, else EINVAL.
+  - `processorfixture.c` / `NativeLoaderTest.theProcessorsFilesAreThere`, `javaReadsTheSameProcessors`, `theProcessorsFilesCannotBeChanged`,
+    `theKernelsFilesAreThere` (the files of `/proc` and `/sys` any app may read on a device, and libraries do: add the next one that turns up missing),
+    `aLibraryCanAskWhetherAnAddressIsReadable`, `nftwAndFtwWalkAsAndroids`; `numbersAndLongDoublesAreAndroids` for `lroundl`.
+  - Not done: `getauxval(AT_HWCAP)` is still 0, so a library that asks it (cpuinfo on arm64) sees no optional CPU
+    features. A host function bound as it is (`strtol`) does not reach a copy of errno's address the caller took before the
+    call (clang keeps `__errno()`'s answer): `errno = 0; strtol(...); errno == ERANGE` in one function reads 0 on the Mac.
+    These do reach it (`REPORTED` in `bionic_net.c`, `socketErrno` in `libcfixture.c`): `socket`, `socketpair`, `close`,
+    `bind`, `connect`, `accept`, `accept4`, `getsockname`, `getpeername`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`,
+    `recvmsg`, `setsockopt`, `getsockopt`, `poll`, the interface `ioctl`s, `read` and `write`. BoringSSL clears errno before
+    every operation, so Cronet took EINPROGRESS for connected and EAGAIN for end of stream. Not done: the host's `listen`,
+    `shutdown`, `readv`, `writev` and `select`, and `inet_pton`, `inet_ntop`, `getifaddrs` and `getaddrinfo`, which set
+    errno for some failures.
 - `alooper.c` (Mac and Linux): the NDK's `ALooper_*` (prepare, forThread, acquire, release, addFd, removeFd,
   pollOnce, pollAll, wake), which native SDKs run their event loops on (issue 477: Mapbox's common library ended the
   app at `ALooper_prepare`). Watched fds are polled with poll(2), level-triggered as epoll is, with Android's
@@ -416,7 +456,7 @@ DT_NEEDED name must appear in this ABI's directory or the referring library cann
 also shares the import check with `corpus.py`, and reads the shim's names by following `bionic_lookup` to the
 `*_lookup` functions it asks and the tables they walk (a new table or lookup needs no change there). An APK library's definitions count even if it might load
 later. Missing functions are partial findings because the loader can substitute stubs until called. The
-512 stub slots are process-wide, one per name (later names share stubs), and the scan cannot predict their use. Weak imports may stay null.
+1024 stub slots are process-wide, one per name (later names share stubs), and the scan cannot predict their use. Weak imports may stay null.
 Strong imports need another library, a shim entry or a `host-same` row of scripts/native-census.tsv: what the loader binds,
 whatever machine the scan runs on. Never load the APK's libraries. Desktop GL exports cannot supply Android GL. The
 `glGetString` exception is jnigraphics_lookup's. The scanner checks PT_LOAD alignment and also mirrors
@@ -460,7 +500,7 @@ rewriting a particular reference will succeed or whether a missing import will b
 The Apple Silicon loader and bionic shim also build for x86_64 macOS (`scripts/build-native.sh`, `-DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN`).
 Android x86_64 code and macOS share the System V calling convention, so nothing is translated:
 - JNI is `native/linux/jnibridge_linux.c` (the JVM's own table), not `jnibridge.c`. `native/bionic_x86.c` has the
-  hooks arm64 keeps in `jnibridge.c`/`rawsyscalls.c` (the offline switch, `jt_alt_install`, `linux_syscall` by x86_64 number: gettid, futex, getrandom).
+  hooks arm64 keeps in `jnibridge.c`/`rawsyscalls.c` (the offline switch, the AAudio switch, `jt_alt_install`, `linux_syscall` by x86_64 number: gettid, futex, getrandom).
 - `bionic.c`'s variadic thunks build a System V `va_list` (register save area, `gp_offset`/`fp_offset`, overflow area) instead of AAPCS64's;
   `AVaList`, `va_gr` and `va_fp` hide the difference.
 - Bionic's stack protector reads its guard at `%fs:0x28`. Darwin keeps thread data in GS and leaves FS zero, so each library's executable

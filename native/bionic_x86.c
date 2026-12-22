@@ -30,6 +30,9 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv 
   if (on) (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), "--move-shared-data is only supported on Apple Silicon");
 }
 
+void aaudio_set_enabled(int enabled);  // aaudio.c
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jclass c, jboolean on) { aaudio_set_enabled(on); }
+
 // An alternate signal stack for a stack overflow report is an arm64-only feature here.
 void jt_alt_install(void) {}
 // Go's own fault handling is not supported on Intel, so there is no handler to forward to.

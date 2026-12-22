@@ -18,17 +18,7 @@ final class ElfLoader {
 
   private ElfLoader() {}
 
-  // Called by the JNI bridges. ART looks up loaded types by descriptor, so native callers also
-  // pass slashed names and array descriptors. Leave a custom loader's dispatch and arguments alone.
-  private static Class<?> loadFromNative(ClassLoader loader, String name) throws ClassNotFoundException {
-    if (name != null && (name.startsWith("[") || name.indexOf('/') >= 0)
-        && (loader == ElfLoader.class.getClassLoader() || AppLoader.isCurrent(loader))) {
-      return Class.forName(name.replace('/', '.'), false, ElfLoader.class.getClassLoader());
-    }
-    return loader.loadClass(name);
-  }
-
-  // FindClass in the JNI_OnLoad of a library loaded for a class loader the app made: by JNI name, in that loader.
+  // Resolve JNI names in the owning loader without running static initializers during JNI_OnLoad.
   private static Class<?> findFromNative(ClassLoader loader, String name) throws ClassNotFoundException {
     return Class.forName(name.replace('/', '.'), false, loader);
   }
@@ -180,12 +170,15 @@ final class ElfLoader {
           + "; can't open in ClassLoader " + id(of));
     }
     // --move-shared-data, read at each load (a warm launch's properties arrive after the standby booted).
-    if (HostOs.MAC) nativeSetMoveSharedData(Boolean.getBoolean("apksim.moveSharedData"));
+    if (HostOs.MAC) {
+      nativeSetMoveSharedData(Boolean.getBoolean("apksim.moveSharedData"));
+      nativeSetAAudio(Boolean.getBoolean("apksim.aaudio"));
+    }
     // An import the native census does not know is a missing one (native.md "The native census"); for one release this
     // takes it from the host's libraries again.
     nativeSetFallthrough(Boolean.getBoolean("apksim.nativeFallthrough"));
     long space = loader == null ? 0 : SPACES.computeIfAbsent(loader, l -> ++spaces);
-    long handle = nativeLoad(so.toString(), dir.toString(), space, loader);
+    long handle = nativeLoad(so.toString(), dir.toString(), space, of);
     OPENED_BY.put(name, new java.lang.ref.WeakReference<>(of));
     bindJavaSymbols(handle, of);
   }
@@ -364,13 +357,15 @@ final class ElfLoader {
     return b.append(')').append(m.getReturnType().descriptorString()).toString();
   }
 
-  /** For {@code space} 0 {@code loader} is null: the app's own libraries. */
+  /** {@code loader} always owns the library. Space 0 marks the app's own libraries. */
   private static native long nativeLoad(String path, String searchDir, long space, ClassLoader loader);
 
   private static native void nativeSetOffline(boolean offline);
 
   /** macOS only (native/jnibridge.c): move writable data off pages it shares with code instead of refusing. */
   private static native void nativeSetMoveSharedData(boolean on);
+
+  private static native void nativeSetAAudio(boolean on);
 
   private static native void nativeSetFallthrough(boolean on);
 

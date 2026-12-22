@@ -19,7 +19,7 @@ object LoaderFixture {
   /**
    * Bionic calls whose structs, constants or calling convention differ from the host's, in [dir] (a writable folder):
    * uname, statfs, times, termios, sigaltstack, rlimits, multibyte, files, signals, variadics, wideText, dlopen, numbers, locale, glob, text,
-   * transfers; `unimplemented`
+   * transfers, processors, kernelFiles, ownMemory, walk; `unimplemented`
    * says "none" when dlopen finds none of the system libraries apksim has nothing of.
    */
   external fun checkLibc(name: String, dir: String): String
@@ -37,6 +37,13 @@ object LoaderFixture {
 
   external fun loadA(loader: ClassLoader, name: String): Class<*>
   external fun load(loader: ClassLoader, name: String): Class<*>
+
+  /**
+   * `loadClass` through CallObjectMethod ([virtual]) or CallNonvirtualObjectMethod, the protected overload when
+   * [resolve]; [form] 0 is the variadic function, 1 the V one, 2 the A one, and 3 to 5 the same with ClassLoader's
+   * method id for a virtual call, not that of the loader's class.
+   */
+  external fun loadBy(loader: ClassLoader, name: String, virtual: Boolean, resolve: Boolean, form: Int): Class<*>
 
   /** A nested type, so an overload's long JNI name spells its '$' as _00024. */
   interface Callback

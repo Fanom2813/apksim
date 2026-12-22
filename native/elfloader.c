@@ -1039,6 +1039,10 @@ static int is_system_lib(const char *n) {
 
 // Those nothing here implements a function of: dlopen answers as on a device without them (bionic_common.c).
 int elf_system_lib(const char *n) {
+#ifdef __APPLE__
+  extern int aaudio_enabled(void);
+  if (!strcmp(n, "libaaudio.so") && aaudio_enabled()) return ELF_SYSTEM;
+#endif
   static const char *none[] = {"libvulkan.so", "libaaudio.so", "libOpenSLES.so", "libOpenMAXAL.so", "libmediandk.so", "libcamera2ndk.so",
                                "libneuralnetworks.so", "libnativewindow.so", "libbinder_ndk.so", "libamidi.so", "libicu.so", "libsync.so"};
   if (!is_system_lib(n)) return 0;
@@ -1420,8 +1424,11 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
       snprintf(refused, sizeof refused, "; the host has %d of them but not as Android's (%s): --jvm -Dapksim.nativeFallthrough=true binds those, for one release",
                m->refused_count, m->refused_names);
     }
-    fprintf(stderr, "[apksim] " APK_ENTRY ": %d import%s no implementation: %s%s%s\n", base_name, m->missing_count,
-            m->missing_count == 1 ? " has" : "s have", m->missing_names, m->missing_cut ? " (list cut)" : "", refused);
+    int gl = 0;
+    for (int i = 0; i < m->missing_count; i++) gl |= !strncmp(m->missing_seen[i], "gl", 2) && m->missing_seen[i][2] >= 'A' && m->missing_seen[i][2] <= 'Z';
+    fprintf(stderr, "[apksim] " APK_ENTRY ": %d import%s no implementation: %s%s%s%s\n", base_name, m->missing_count,
+            m->missing_count == 1 ? " has" : "s have", m->missing_names, m->missing_cut ? " (list cut)" : "",
+            gl ? " (the gl* ones work in a context made current from Java, with --gles on or in a test run)" : "", refused);
     crash_note_missing(m, base_name);
   }
   crash_notes_install();

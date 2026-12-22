@@ -19,9 +19,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   adaptive (material3-adaptive window size classes): below 600 dp of width a short navigation bar and a list, from
   600 dp a navigation rail and a grid; the top bar shows the class and window size in dp ("compact 411×891"), which
   `nodes` reads; Settings shows the wall clock in the locale's format. Scripts tap the tabs and the FAB by
-  coordinate ("Everyday commands"): keep four equal navigation items and a FAB that covers 733,1533 on the phone.
+  coordinate (AGENTS.md "Commands"): keep four equal navigation items and a FAB that covers 733,1533 on the phone.
   Its build needs AGP 9.1 and compile SDK 37 (Compose 1.12, which material3 1.5.0 brings); targetSdk stays 36. `apksim://stack` opens `SecondActivity` (plain views, a
 colour and tap count per level) over what is running, and its "Deeper" stacks another, for stack checks;
+`apksim-qa://home|item|late` opens it through the alias `.QaLinks`, whose filter has DEFAULT without BROWSABLE, `apksim-qa://web` with both,
+and `apksim-qa://nodefault` has neither, so nothing may open it (`adb-check.py`, issue 1046);
 `apksim://floating` a dialog-themed `FloatingActivity`; `apksim://floating-tall[?bars=hide]` a floating, translucent,
 dimming WRAP_CONTENT window with a list taller than the display (`FloatingTallActivity`, issue 506; `ci-smoke.sh` checks its size);
 `apksim://bottomsheet?kind=material|compose|plain[&rows=N]` (`BottomSheetActivity`) a bottom sheet over a screen that counts taps
@@ -91,7 +93,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   decoded wrong, out of order, mirrored or not shown is caught; audio is checked by pitch and output rate. The script
   compares every line with an expected table per platform (apksim on the Mac, the API 36 emulator) and, under apksim,
   checks the `--rec net` recording holds the gRPC trailers, WebSocket messages and HLS segments. Known apksim gaps it
-  records: no VP8, AV1, Opus or FLAC decoders, and no encoders.
+  records: no VP8, AV1 or FLAC decoders, and no HEVC, VP8 or VP9 encoders.
 - The owner's own app (R8 and debug builds, the latter 179 MB and exercising method splitting): see
   `~/.config/apksim/NOTES.md`.
 - An app whose native libraries are 4 KB-aligned (a debug build with Flipper): libflipper and libc++_shared load, but
@@ -114,13 +116,16 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   `expected.txt` has what a device gives, from the platform's documentation: not compared with an emulator yet.
   `scripts/manifest-fixture-check.sh`.
 - `testapks/replaced-class-fixture`: an activity each for GLSurfaceView, VideoView, ActivityGroup and TabActivity, one
-  with its own EGL code on a SurfaceView, and a test APK that uses three of them in a test run; both APKs are committed.
+  with its own EGL code on a SurfaceView, one that notes what a SurfaceView's callbacks hear, and a test APK that uses three of them in a test run; both APKs are committed.
   `scripts/replaced-class-check.sh` (robolectric-overrides.md "Replaced shadows").
 - `testapks/gaps-fixture`: an app that declares what apksim ignores (other processes, an isolated service, a shared user
   id) and does one thing apksim lacks per `gapsfixture://NAME` link or `--feature gapsfixture.NAME`: `web-url`, `web-data`,
   `web-post`..., `sms`, `recorder`, `missing`, `crash` (a native crash after missing functions), `syscall` (its own `svc #1`, which the loader does not rewrite),
   `abort` (a missing function, then `abort()`), `no-library` (an UnsatisfiedLinkError), `throw`, `processes`. `gaps-fixture-quiet.apk` is the same code with nothing declared. Built by its `build.sh`, the APKs
   committed. `scripts/known-gaps-check.py` (robolectric-overrides.md "Known gaps").
+- `testapks/fd-fixture`: a small native library (`libfdfixture.so`) that opens, reads, writes and closes raw descriptors
+  and tells which inode one has open, for `DescriptorOwnershipTest`. Built by its `build.sh` (needs the NDK) into the
+  test app's `jniLibs`, committed there.
 - `testapks/loader-fixture`: a native library of loader and bionic checks inside the test app (see "Instrumentation tests").
 
 ## Comparing with the emulator

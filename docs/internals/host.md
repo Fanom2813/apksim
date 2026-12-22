@@ -75,7 +75,29 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   and finishing the top of a recreated stack left nothing on screen. In test runs a finish only brings activities
   up (a test may have launched several side by side), and UiDevice rotation restores each activity's own state
   (Robolectric's instrumentation recreates ActivityScenario's activities itself on `setQualifiers`).
-- `Host.dispatchOnDraw`: each window about to be drawn gets `ViewTreeObserver.dispatchOnDraw`, as from
+- `Host.recordIfRunning` (issue 1079): a window's display list is recorded at the end of its traversal, where
+  ViewRootImpl draws it (`ShadowSimViewRootImpl.draw`), so its views' draw code runs inside the Choreographer's frame. On a device
+  the whole frame (callbacks, measure, layout, draw) is one message of the main looper, before any the frame posted. The
+  loop renders only once the looper has nothing due, and the recording used to happen there, after those messages:
+  Compose lays out a node whose size cannot change its window's in the draw (`AndroidComposeView.dispatchDraw`; a text
+  field in a fixed-size `ComposeView`), so an effect the recomposition started read the `TextLayoutResult` of the text
+  before, and `getCursorRect` threw. A View's `onDraw` came after a message posted beside its `invalidate()` too.
+  `Host.render` still rasterizes in the loop, and shows a window as its traversal recorded it (`HwRenderer.recording`), even
+  when it is dirty again: a view that invalidates itself in `onDraw`, or from a message its `onDraw` posts, would
+  otherwise draw twice a frame. That change has the next vsync's traversal. A window dirtied outside a traversal is
+  recorded by `render` as before. Checked by `scripts/frame-order-check.sh` on `apksim://frame-order` (`ci-smoke.sh`) and, in
+  a test run, which always drew in the traversal, by `FrameOrderTest`. Not compared with a device here: the issue's log
+  from an emulator gives the order for the text. A message that removes, moves or hides a view before the loop renders
+  discards that view's display list, which the recording refers to: the frame had a hole where the view was, and the
+  rest of the window as before the message. `View.cleanupDraw` tells `ViewRootImpl.cancelInvalidate`, and through it
+  `HwRenderer.lost`, so `render` records that window again: the change shows one frame early, and the views it dirtied
+  draw a second time in that frame, as before 1079. A device shows the frame as it was before the message. A Compose layer
+  released in such a message (a composition disposed) is the same: `GpuRenderNode.discardDisplayList`, which app code's
+  `new RenderNode` gets, marks every window recorded and not yet shown, since a node does not know its window (`?move=layer`).
+  In a session over the test app's tabs, scrolls, a popup and a bottom sheet (~1,470 frames) no such message came, so no window was
+  recorded twice. Anything that hears of a frame from its view's `draw()` is now told before the messages posted earlier
+  in that frame: `ShadowSimSurfaceView` notified its callbacks there and does so before the draw instead (media.md).
+- `Host.dispatchOnDraw`: each window about to be drawn (in its traversal, or by `render`) gets `ViewTreeObserver.dispatchOnDraw`, as from
   ViewRootImpl.draw, which never reaches its own call here (its surface is not valid). Without it `OnDrawListener`s
   never ran, and androidx's ComponentActivity, whose `FullyDrawnReporter` (`ReportDrawnWhen`) waits for one, never
   called `reportFullyDrawn`. Running instances only: a test run does not draw frames through Host. Checked by
@@ -172,8 +194,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   SystemClock's at the launch (0 made a startup SDK report the uptime as a cold start). Set at the start of
   `setUpApplicationState`, so a warm launch's are its own and not the standby's, and before the first permission is granted: Robolectric keeps
   grants by pid. `/proc/PID/cmdline` of that pid (or `self`), opened by an app's `File`, `FileInputStream` or `FileReader` of a String, is a file with the
-  process's name (`SysFiles.map`): crash SDKs tell the main process by it, and in the Linux image it named the JVM. Not covered: native code reading
-  it, and `status`, `stat` and the rest, which on Linux are the JVM's. `getElapsedCpuTime` is read when asked (about 10 ms the first time, then 0.1 ms) and includes the JVM's start, a
+  process's name (`SysFiles.map`; on a Mac libdevicepaths): crash SDKs tell the main process by it, and in the Linux image it named the JVM. Native code there
+  still reads the JVM's. `stat`, `status` and the rest: storage-and-device.md "`/proc`". `getElapsedCpuTime` is read when asked (about 10 ms the first time, then 0.1 ms) and includes the JVM's start, a
   standby's too: what apps use is a difference.
 - Screenshot tests (docs/snapshots.md): `Snapshot` (`--snapshot`: CPU-only drawing, carets drawn and not
   blinking; headless running instances' carets are steady too, `-Dapksim.caretBlink=true|false` decides for any running instance, read when a caret is made, on the launcher's warm list), `SimClock` (`clock`, `--clock`), `ImageDiff` (`diff`), and in `Host` the

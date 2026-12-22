@@ -87,10 +87,16 @@ app_first_checks() {
   elif grep -q "Mapped static  *region #0" "$OUT/first.log"; then echo "startup cache: mapped at its requested address"
   else echo "startup cache: not mapped"; fi
   test -s "$OUT/first.png" || { echo "no screenshot after the first frame" >&2; exit 1; }
+  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" "$IMAGE" --device watch --exit-after-first-frame --shot watch-first.png app.apk \
+    > "$OUT/watch-first.log" 2>&1 || { cat "$OUT/watch-first.log"; exit 1; }
+  python3 "$ROOT/scripts/watch-round-check.py" "$OUT/watch-first.png"
   # An app's own copy of a library the runtime uses (Guava) is the one its code gets, in the image's relocated class path
   # too (testapks/library-fixture; a hidden Joiner throws NoSuchMethodError before the first frame).
   cp "$ROOT/testapks/library-fixture/library-fixture.apk" "$OUT/"
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
+  # Lazy external binder registration, PackageManager service discovery, multi-service & rebind tokens, and SimRunner teardown isolation (#1051).
+  docker run --rm --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" \
+    --entrypoint bash "$IMAGE" /checks/external-binders-check.sh /work/library-fixture.apk /opt/apksim
   # What apksim lacks is said when an app meets it: the manifest's declarations it ignores, the first WebView page, SMS or
   # recording, and a native crash's missing functions (testapks/gaps-fixture); an app that meets none hears nothing. --init:
   # abort() does not end a container's process 1 by its signal, and the status of a native crash is then 127, not 134.
@@ -495,6 +501,12 @@ echo "Sensor rates: UI $((n1 - n0)) in 2 s (15 Hz: 30), GAME on a HandlerThread 
 # A screen that registers listeners but does not redraw settles (the sensors' ticks are not work that changes the screen).
 drive 'back' 'open apksim://sensors?redraw=0' 'wait 1500' 'settle 5000 300' | tail -1 | grep -q 'settled in' \
   || { echo "a screen with sensor listeners never settled" >&2; exit 1; }
+# A frame's drawing comes before the messages posted while the frame ran, as on a device, whose frame is one message
+# (issue 1079): Compose lays out a text set in one step in the window's draw, and its LaunchedEffect ran first, with the
+# layout of the text before. The same of a View's onDraw and a message posted beside its invalidate();
+# and a view that asks for its next draw from onDraw is drawn once a frame.
+"$ROOT/scripts/frame-order-check.sh" "$PORT" /work || exit 1
+drive 'back' >/dev/null
 # A focused EditText's caret blink (Editor$Blink, every 500 ms) is not pending work either (issue 479). Headless
 # carets are steady unless asked, so this instance runs with -Dapksim.caretBlink=true: without it there is no blink.
 drive 'open apksim://edittext' 'wait 1500' 'settle 5000 300' | tail -1 | grep -q 'settled in' \
@@ -558,10 +570,30 @@ done_ms=$(grep -oE 'mp3.mp3 duration 1000 ms, completed after [0-9]+' <<<"$out" 
 echo "MediaPlayer: mp3.mp3 completed after ${done_ms:-?} ms"
 [[ -n "$done_ms" ]] && (( done_ms >= 1000 )) || { echo "MediaPlayer did not play a 1 s mp3 to its end: $out" >&2; exit 1; }
 drive 'back' 'wait 800' >/dev/null
+# An already running app gains a crown on a watch and loses it on a phone. One notch is 64 dp at xhdpi.
+rotary=$(drive 'open apksim://rotary' 'wait until text=No encoder present 5000' \
+  'device watch' 'wait until text=Encoder ready present 5000' \
+  'rotary 1 2 30' 'wait until text=Offset 256 factors 128.0/128.0 present 5000' \
+  'rotary -1 2' 'wait until text=Offset 0 factors 128.0/128.0 present 5000' \
+  'device phone' 'wait until text=No encoder present 5000')
+[[ $(grep -c '^wait until .* -> ok ' <<<"$rotary") == 5 ]] || { echo "Rotary input failed: $rotary" >&2; exit 1; }
+drive 'back' 'wait 800' >/dev/null
 # Device kinds: what an emulator of each lists (a TV none, a watch adds heart rate, a desktop has no proximity or steps).
 kinds=""
 drive 'sensor light on' >/dev/null
-for k in watch tv desktop phone; do kinds="$kinds $k=$(drive "device $k" 'wait 800' 'sensor' | grep -oE 'sensors: [0-9]+' | tail -1 | cut -d' ' -f2)"; done
+for k in watch tv desktop phone; do
+  kinds="$kinds $k=$(drive "device $k" 'wait 800' 'sensor' | grep -oE 'sensors: [0-9]+' | tail -1 | cut -d' ' -f2)"
+  if [[ "$k" == watch ]]; then
+    drive 'settle 5000 200' 'shot /work/watch-round.png' 'shot --raw /work/watch-raw.png' >"$OUT/watch-shots.log"
+    grep -Fq 'shot /work/watch-round.png -> ok' "$OUT/watch-shots.log"
+    grep -Fq 'shot --raw /work/watch-raw.png -> ok' "$OUT/watch-shots.log"
+    python3 "$ROOT/scripts/watch-round-check.py" "$OUT/watch-round.png" "$OUT/watch-raw.png"
+  fi
+done
+drive 'settle 5000 200' 'shot /work/phone.png' 'shot --raw /work/phone-raw.png' >"$OUT/phone-shots.log"
+grep -Fq 'shot /work/phone.png -> ok' "$OUT/phone-shots.log"
+grep -Fq 'shot --raw /work/phone-raw.png -> ok' "$OUT/phone-shots.log"
+cmp "$OUT/phone.png" "$OUT/phone-raw.png"
 echo "Sensors by device:$kinds"
 [[ "$kinds" == " watch=18 tv=0 desktop=14 phone=20" ]] || { echo "a device kind did not list its sensors" >&2; exit 1; }
 drive 'sensor reset' 'back' 'wait 1000' >/dev/null
@@ -663,6 +695,7 @@ known = (  # open gaps: a default an app could notice (no apostrophes here: macO
     "MediaCodec.native_stop(",  # a codec stopped and configured again keeps what was queued
     "MediaCodec.setVideoScalingMode(",  # VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING does not crop
     "SharedMemory.nSetProt(",  # a read-only memory can still be mapped writable; here apksim saving its font map
+    "libcore.io.AsynchronousCloseMonitor.signalBlockedThreads(",  # a thread blocked on a descriptor another closes stays so; here a file (the diff command)
     "libcore.io.Linux.chown(",  # succeeds for any owner; ContextImpl asks for the app itself
     "libcore.io.Linux.setxattr(",  # kept nowhere (getxattr has nothing); ContextImpl notes an inode for installd
 )

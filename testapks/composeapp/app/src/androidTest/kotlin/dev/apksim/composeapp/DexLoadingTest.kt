@@ -1,5 +1,6 @@
 package dev.apksim.composeapp
 
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dalvik.system.DelegateLastClassLoader
@@ -22,6 +23,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -325,6 +327,31 @@ class DexLoadingTest {
     }
   }
 
+  // ART takes a class name with slashes wherever a loader is asked for one; the JDK's own loaders refuse it (issue 1067).
+  @Test
+  fun loadersTakeNamesWithSlashes() {
+    val apk = pluginApk().path
+    val greeter = GREETER.replace('.', '/')
+    val activity = MainActivity::class.java
+    val alone = ClassLoader.getSystemClassLoader()
+    val own = object : DexClassLoader(apk, null, null, host) {
+      override fun loadClass(name: String, resolve: Boolean): Class<*> = super.loadClass(name, resolve)
+    }
+    for (loader in listOf(DexClassLoader(apk, null, null, host), PathClassLoader(apk, host), DelegateLastClassLoader(apk, host), own)) {
+      val found = loader.loadClass(greeter)
+      assertSame("$loader", loader, found.classLoader)
+      assertSame("$loader, again", found, loader.loadClass(greeter))
+      assertSame("$loader, with dots", found, loader.loadClass(GREETER))
+      assertSame("$loader, its parent's", activity, loader.loadClass(activity.name.replace('.', '/')))
+      assertThrows(ClassNotFoundException::class.java) { loader.loadClass("missing/NoSuchClass") }
+    }
+    for (loader in listOf(DexClassLoader(apk, null, null, alone), DexClassLoader(apk, null, null, null), DelegateLastClassLoader(apk, alone))) {
+      assertSame("$loader", loader, loader.loadClass(greeter).classLoader)
+      assertSame("$loader", android.app.Activity::class.java, loader.loadClass("android/app/Activity"))
+      assertThrows(ClassNotFoundException::class.java) { loader.loadClass(activity.name.replace('.', '/')) }
+    }
+  }
+
   @Test
   fun theAppsLoaderIsAPathClassLoader() {
     val loader = appLoader
@@ -346,6 +373,22 @@ class DexLoadingTest {
     val texts = services.map { url -> url.openStream().use { it.reader().readText() } }
     assertTrue("$services", texts.isNotEmpty())
     assertEquals("$services", texts.distinct(), texts)
+  }
+
+  @Test
+  fun resourcesOfSharedLibrariesAreListed() {
+    // A loader with shared libraries (<uses-library>) lists theirs, its own and those of the libraries after it. Only
+    // hidden constructors take them, and a device refuses those to an app.
+    assumeTrue("hidden API", Build.FINGERPRINT == "robolectric")
+    fun loader(name: String, vararg libraries: Any?) = PathClassLoader::class.java.getConstructor(String::class.java,
+      String::class.java, ClassLoader::class.java, Array<ClassLoader>::class.java, Array<ClassLoader>::class.java)
+      .newInstance(pluginApk(name).path, null, ClassLoader.getSystemClassLoader(), *libraries)
+    fun found(loader: ClassLoader) = loader.getResources("AndroidManifest.xml").toList().map { File(it.path.substringBefore('!')).name }
+    val before = loader("before.apk", null, null)
+    val after = loader("after.apk", null, null)
+    assertEquals(listOf("before.apk"), found(before))
+    assertEquals(listOf("before.apk", "own.apk", "after.apk"), found(loader("own.apk", arrayOf(before), arrayOf(after))))
+    assertEquals(listOf("own.apk", "after.apk"), found(loader("own.apk", null, arrayOf(after))))
   }
 
   @Test
