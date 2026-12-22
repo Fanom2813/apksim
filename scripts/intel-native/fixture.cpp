@@ -141,8 +141,10 @@ int fx_stat_layout(void) {
   if (!fstatat(AT_FDCWD, "layout.tmp", &a.s, 0) && file(a.s)) ok |= 4;
   if (!lstat(".", &a.s) && S_ISDIR(a.s.st_mode)) ok |= 8;
   walked_size = -1;
-  nftw("layout.tmp", [](const char *, const struct stat *s, int, struct FTW *) { walked_size = S_ISREG(s->st_mode) ? (int)s->st_size : -2; return 0; }, 4, FTW_PHYS);
-  if (walked_size == 5) ok |= 16;
+  errno = 0;
+  int r = nftw("layout.tmp", [](const char *, const struct stat *s, int, struct FTW *) { walked_size = S_ISREG(s->st_mode) ? (int)s->st_size : -2; return 0; }, 4, FTW_PHYS);
+  if (!r && walked_size == 5) ok |= 16;
+  else fprintf(stderr, "nftw: %d, errno %d, size %d\n", r, errno, walked_size);
   close(fd);
   unlink("layout.tmp");
   return ok;  // 31
