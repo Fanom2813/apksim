@@ -24,8 +24,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "loaded %s\n", argv[i]);
   }
   static const char *checks[] = {"fx_string_and_containers", "fx_exceptions", "fx_threads", "fx_stack_guard",
-                                 "fx_stdio_and_math", "fx_clock_and_sleep", "fx_pthread_key_and_once", "fx_static_init"};
-  static const int want[] = {1, 3, 1, 1, 1, 1, 1, 1};
+                                 "fx_stdio_and_math", "fx_clock_and_sleep", "fx_pthread_key_and_once", "fx_static_init",
+                                 "fx_stat_layout", "fx_open_flags", "fx_epoll_events", "fx_uname_machine"};
+  static const int want[] = {1, 3, 1, 1, 1, 1, 1, 1, 31, 15, 7, 1};
   int failed = 0;
   for (size_t i = 0; i < sizeof checks / sizeof *checks; i++) {
     int (*fn)(void) = elf_find(m, checks[i]);

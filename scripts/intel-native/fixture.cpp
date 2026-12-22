@@ -16,8 +16,14 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <unistd.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <ftw.h>
 #include <pthread.h>
+#include <sys/epoll.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <unistd.h>
 
 namespace {
 thread_local int tl_counter = 100;
@@ -114,6 +120,78 @@ int fx_pthread_key_and_once(void) {
 int fx_static_init(void) {
   static std::string s = std::string("static ") + "init";  // __cxa_guard_acquire / release
   return s == "static init" ? 1 : 0;
+}
+
+// The structs and flags whose x86_64 layout is not arm64's. Each answer is a bit, so a failure names itself.
+static int walked_size;
+int fx_stat_layout(void) {
+  int fd = open("layout.tmp", O_CREAT | O_TRUNC | O_RDWR, 0640);
+  if (fd < 0 || write(fd, "hello", 5) != 5) return -1;
+  auto file = [](const struct stat &s) {
+    return S_ISREG(s.st_mode) && (s.st_mode & 0777) == 0640 && s.st_nlink == 1 && s.st_uid == getuid() && s.st_size == 5 &&
+           s.st_blksize >= 512 && s.st_blksize <= 1 << 24 && s.st_mtim.tv_sec > 1600000000 && s.st_mtim.tv_nsec < 1000000000;
+  };
+  struct { struct stat s; unsigned long after; } a;
+  int ok = 0;
+  memset(&a, 0x5a, sizeof a);
+  if (!fstat(fd, &a.s) && file(a.s) && a.after == 0x5a5a5a5a5a5a5a5aul) ok |= 1;
+  memset(&a, 0x5a, sizeof a);
+  if (!stat("layout.tmp", &a.s) && file(a.s)) ok |= 2;
+  memset(&a, 0x5a, sizeof a);
+  if (!fstatat(AT_FDCWD, "layout.tmp", &a.s, 0) && file(a.s)) ok |= 4;
+  if (!lstat(".", &a.s) && S_ISDIR(a.s.st_mode)) ok |= 8;
+  walked_size = -1;
+  nftw("layout.tmp", [](const char *, const struct stat *s, int, struct FTW *) { walked_size = S_ISREG(s->st_mode) ? (int)s->st_size : -2; return 0; }, 4, FTW_PHYS);
+  if (walked_size == 5) ok |= 16;
+  close(fd);
+  unlink("layout.tmp");
+  return ok;  // 31
+}
+
+int fx_open_flags(void) {
+  int ok = 0, fd = open("flags.tmp", O_CREAT | O_TRUNC | O_RDWR, 0600);
+  if (fd < 0) return -1;
+  close(fd);
+  unlink("flags.lnk");
+  if (symlink("flags.tmp", "flags.lnk")) return -2;
+  if ((fd = open(".", O_RDONLY | O_DIRECTORY)) >= 0) ok |= 1, close(fd);
+  if ((fd = open("flags.tmp", O_RDONLY | O_DIRECTORY)) < 0 && errno == ENOTDIR) ok |= 2;
+  if ((fd = open("flags.lnk", O_RDONLY | O_NOFOLLOW)) < 0 && errno == ELOOP) ok |= 4;
+  if ((fd = open("flags.tmp", O_RDONLY | O_DIRECT)) >= 0) ok |= 8, close(fd);  // no such flag on a Mac: ignored
+  unlink("flags.lnk");
+  unlink("flags.tmp");
+  return ok;  // 15
+}
+
+int fx_epoll_events(void) {
+  int ep = epoll_create1(EPOLL_CLOEXEC), p[3][2], ok = 0;
+  if (ep < 0) return -1;
+  for (int i = 0; i < 3; i++) {
+    if (pipe(p[i])) return -2;
+    struct epoll_event ev = {};
+    ev.events = EPOLLIN;
+    ev.data.u64 = 0x1122334400000000ull + (unsigned)i;
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, p[i][0], &ev) || write(p[i][1], "x", 1) != 1) return -3;
+  }
+  struct { struct epoll_event e[3]; unsigned long after; } a;
+  memset(&a, 0x5a, sizeof a);
+  int n = epoll_wait(ep, a.e, 3, 2000);
+  unsigned seen = 0;
+  for (int i = 0; i < n && i < 3; i++) {
+    uint64_t d = a.e[i].data.u64;
+    if (a.e[i].events == EPOLLIN && d >> 32 == 0x11223344 && (uint32_t)d < 3) seen |= 1u << (uint32_t)d;
+  }
+  if (n == 3) ok |= 1;
+  if (seen == 7) ok |= 2;
+  if (a.after == 0x5a5a5a5a5a5a5a5aul) ok |= 4;
+  for (auto &q : p) close(q[0]), close(q[1]);
+  close(ep);
+  return ok;  // 7
+}
+
+int fx_uname_machine(void) {
+  struct utsname u;
+  return !uname(&u) && !strcmp(u.machine, "x86_64") ? 1 : 0;
 }
 
 }  // extern "C"
