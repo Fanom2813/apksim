@@ -145,7 +145,6 @@ int fx_stat_layout(void) {
   walked_size = -1;
   mkdir("walk.tmp", 0700);
   rename("layout.tmp", "walk.tmp/file");
-  errno = 0;
   int r = nftw("walk.tmp", [](const char *, const struct stat *s, int type, struct FTW *) {
     if (type == FTW_F) walked_size = S_ISREG(s->st_mode) ? (int)s->st_size : -2;
     return type == FTW_D && !S_ISDIR(s->st_mode) ? 1 : 0;
