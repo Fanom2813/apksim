@@ -81,7 +81,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   with a `vpcC` format description built from each key frame's header, as WebM gives no codec data; libavcodec in a Linux
   image built with `VIDEO_DECODERS=h264,vp9`; `selftest work/media/clip.ivf`; listed on the Mac without a probe, as a trial session costs ~85 ms of a cold launch: a
   codec's configure makes it and logs when the system has none), AAC and MP3 (on Linux H.264 only for video, HEVC and VP9 as build options; AAC and MP3 are libavcodec's there, with no audio output); Opus decodes and AAC-LC and H.264 encode since
-  issue 958 (media.md "Encoders"; not from an input Surface); AV1 and VP8 video and Vorbis and FLAC audio are not listed (the owner's app needs
+  issue 958 (media.md "Encoders"; H.264 from an input Surface too, where OpenGL draws); AV1 and VP8 video and Vorbis and FLAC audio are not listed (the owner's app needs
   none of them).
 - Layer-content RenderEffects run on Metal (`GpuRenderNode`). On the owner's app, fps with them on the CPU → on
   Metal: a camera page 49 → 130, a weather screen 23 → 86, a map screen 8.6 → 30, and panning the map 26 → 64-73 once
@@ -96,11 +96,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   skipping the copy of bodies it will not keep (video segments: the decoder would have to tell the app's thread
   which bytes of an HTTP/2 stream are DATA), and letting the engine's HTTP/2 (`EngineH2`, for clients that speak nothing else)
   serve clients that offer HTTP/1.1 too, and replays, so neither costs the mocked host its protocol.
-- Native EGL and OpenSL ES remain unsupported, and native GLES works only in a context Java made current, with `--gles on` or in
-  a test run. By default, `dlopen` of OpenSL ES or AAudio returns NULL and a
+- Native EGL and `ANativeWindow_*` work on Apple Silicon Macs with ANGLE and in the Linux image with Mesa, which has one sample only there: jagged curves in Flutter apps
+  (native.md "Native EGL"). A release does not carry ANGLE (`apksim gles install` fetches it). OpenSL ES remains unsupported. By default, `dlopen` of OpenSL ES or AAudio returns NULL and a
   library linked against them loads with stubs. On macOS, `APKSIM_AAUDIO=1` enables muted AAudio PCM callback output
-  (native.md). `libflutter.so` needing `libEGL.so` is refused. `dlopen` of EGL and GLES still gives a handle, whose functions `dlsym` finds as
+  (native.md). `libflutter.so` needing `libEGL.so` is refused where there is no native EGL; what is left for Flutter is in native.md "Flutter". `dlopen` of EGL and GLES still gives a handle, whose functions `dlsym` finds as
   native.md says. See the [visible GLES and native EGL plan](rendering.md#visible-gles-and-native-egl-plan).
   Java AudioTrack plays (see "Video").
+- Vulkan: there is none (`dlopen` of `libvulkan.so` answers NULL, a linked `vk*` call fails), and no app is known that needs it: of 35 APKs looked
+  at, Flutter's engine takes GLES instead and TU Expense's llama.cpp plugin never calls its `vk*` imports. What would start the work is a named app that cannot run
+  without it, say one that computes with ggml-vulkan: MoltenVK could answer that, loaded from where its user has it. Not Flutter's Impeller, which on Android asks for
+  `VK_ANDROID_external_memory_android_hardware_buffer` and `VK_EXT_queue_family_foreign`, which Homebrew's MoltenVK does not have.
 - Real mouse and keyboard in the window were first used by the owner on 2026-11-02. Scripted input goes through
   `--control` instead.

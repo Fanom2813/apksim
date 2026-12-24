@@ -21,9 +21,13 @@ public final class Checks {
       SystemClock.reads = 0;
       expect(out, "timer via React Native clock", 123_000_000L, JavaTimerManager.createTimer(false));
       expect(out, "timer with inlined clock", 123_000_000L, JavaTimerManager.createTimer(true));
-      expect(out, "timer uptime reads", 2, SystemClock.reads);
+      expect(out, "relocated timer wrapper", 123_000_000L, fixture.react.modules.core.JavaTimerManager.createTimer(false));
+      expect(out, "relocated inlined timer", 123_000_000L, fixture.react.modules.core.JavaTimerManager.createTimer(true));
+      expect(out, "timer uptime reads", 4, SystemClock.reads);
       SystemClock.reads = 0;
       JavaTimerManager.poll();
+      fixture.react.modules.core.JavaTimerManager.poll();
+      fixture.react.modules.core.JavaTimerManager.createTimer();  // another namespace's clock
       createTimer();
       expect(out, "other methods and other owners keep host time", 0, SystemClock.reads);
     } catch (RuntimeException | LinkageError e) {
@@ -79,6 +83,21 @@ public final class Checks {
       }));
     } catch (RuntimeException e) {
       out.append("Animate threw ").append(e).append('\n');
+    }
+    try {
+      expect(out, "a pool's subclass sets its core size, then its maximum", "4/4 1/1", Pools.subclass());
+      expect(out, "setCorePoolSize above the maximum", "5/2 3/2", Pools.base());
+      expect(out, "an app's own setCorePoolSize", "4/2 calls 3", Pools.override());
+      expect(out, "setCorePoolSize through an interface of the app's", "3/2 3", Pools.throughInterface());
+      expect(out, "the sizes ART refuses too", "refused refused 3/2", Pools.refused());
+      expect(out, "a new task runs past the maximum", "ran", Pools.runsPastMaximum());
+    } catch (InterruptedException | RuntimeException | LinkageError e) {
+      out.append("Pools threw ").append(e).append('\n');
+    }
+    try {
+      expect(out, "setCorePoolSize on a pool that reports its own sizes", "3/100", Pools.reportedSizes());
+    } catch (RuntimeException | LinkageError e) {
+      out.append("Pools.reportedSizes threw ").append(e).append('\n');
     }
     try {
       java.util.HashMap<Integer, Integer> map = new java.util.HashMap<>();
@@ -151,6 +170,14 @@ public final class Checks {
       FinalFields.run(out);
     } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
       out.append("FinalFields threw ").append(e).append('\n');
+    }
+    try {
+      ProtectedSibling.Asset asset = new ProtectedSibling.Asset("asset"), overriding = new ProtectedSibling.Overriding("asset");
+      expect(out, "protected method of a sibling", "asset", new ProtectedSibling.Item("item").readSibling(asset));
+      expect(out, "the sibling's override", "overridden asset", new ProtectedSibling.Item("item").readSibling(overriding));
+      expect(out, "protected method of a distant sibling", "asset", new ProtectedSibling.Distant("item").readSibling(asset));
+    } catch (LinkageError e) {
+      out.append("ProtectedSibling threw ").append(e).append('\n');
     }
     return out.toString();
   }

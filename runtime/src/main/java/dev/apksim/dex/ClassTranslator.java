@@ -76,7 +76,7 @@ public final class ClassTranslator implements Opcodes {
 
   /**
    * When {@code stripKotlinMetadata} is true, omits {@code @kotlin.Metadata} runtime annotations (typically 15-20% of
-   * translated class bytes, unused when the APK does not bundle kotlin-reflect).
+   * translated class bytes, unused when nothing in the app reads them: AppClasses.readsKotlinMetadata).
    */
   public ClassTranslator(DexFile dex, int classDefIdx, Predicate<String> isInterface, Hierarchy hierarchy, Consumer<String> refSink,
       boolean stripKotlinMetadata) {
@@ -95,6 +95,8 @@ public final class ClassTranslator implements Opcodes {
    */
   private final Set<String> addedInterfaces = new java.util.LinkedHashSet<>();
   private boolean interfacesGrew;
+  /** Null for an interface. */
+  private ProtectedCalls protectedCalls;
 
   public byte[] translate() {
     while (true) {
@@ -187,6 +189,7 @@ public final class ClassTranslator implements Opcodes {
     cw.visit(V1_8, classAccess, name, signature, sup, interfaces);
     probe = Probes.ON && Probes.probed(name);
     isIface = (access & ACC_INTERFACE) != 0;
+    protectedCalls = isIface ? null : new ProtectedCalls(hierarchy, name, sup);
     if (COVERAGE && Coverage.selects(name)) {
       cov = new Coverage.Slots();
       if (!isIface) cw.visitField(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC, Coverage.COUNTERS_FIELD, "[I", null, null).visitEnd();
@@ -402,9 +405,11 @@ public final class ClassTranslator implements Opcodes {
         try {
           Integer chunkUnits = split.get(m.name() + m.descriptor());
           MethodTranslator mt = new MethodTranslator(dex, mv, chunkUnits != null ? cw : null, m.name(), isInterface, hierarchy, code, name, (access & ACC_STATIC) != 0, m.params(), m.ret(), node == null && PEEPHOLE, refSink);
+          if (annots != null && pa != null && isAdvice(annots)) mt.parametersInPlace(writableParams(pa, m.params().length));
           mt.superInterfaces(itf -> {
             if (addedInterfaces.add(itf)) interfacesGrew = true;
           });
+          mt.protectedCalls(protectedCalls);
           if (chunkUnits != null) mt.chunks(chunkBase(m.name(), m.descriptor()), chunkUnits);
           if (cov != null) {
             covSlot = cov.method(m.name(), m.descriptor());
@@ -546,6 +551,41 @@ public final class ClassTranslator implements Opcodes {
         av.visitEnd();
       }
     }
+  }
+
+  /** Byte Buddy's {@code Advice.OnMethodEnter} or {@code OnMethodExit} in the set, wherever Byte Buddy was relocated to. */
+  private boolean isAdvice(int set) {
+    int n = dex.i32(set);
+    for (int i = 0; i < n; i++) {
+      String type = dex.type(dex.new Cursor(setItem(set, i)[1]).uleb());
+      if (type.endsWith("/asm/Advice$OnMethodEnter;") || type.endsWith("/asm/Advice$OnMethodExit;")) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Which of an advice method's {@code count} parameters Byte Buddy lets it write: those annotated {@code @Advice.Local},
+   * or with an {@code @Advice} annotation that says {@code readOnly = false} ({@code Return}, {@code Argument},
+   * {@code This}...; true unless given). Every other one is read-only to it: no annotation (the advised method's
+   * argument), {@code @Advice.Origin}, a library's own annotation bound to a constant. ({@code @Advice.Unused} takes a
+   * write and drops it, so where it goes does not matter.)
+   */
+  private boolean[] writableParams(int listOff, int count) {
+    boolean[] writable = new boolean[count];
+    int n = Math.min(dex.i32(listOff), count);
+    for (int i = 0; i < n; i++) {
+      int set = dex.i32(listOff + 4 + i * 4);
+      int size = set == 0 ? 0 : dex.i32(set);
+      for (int j = 0; j < size; j++) {
+        DexFile.Cursor cur = dex.new Cursor(setItem(set, j)[1]);
+        String type = dex.type(cur.uleb());
+        if (type.endsWith("/asm/Advice$Local;")
+            || type.contains("/asm/Advice$") && Boolean.FALSE.equals(readElements(cur).get("readOnly"))) {
+          writable[i] = true;
+        }
+      }
+    }
+    return writable;
   }
 
   private void writeParamAnnotations(int listOff, MethodVisitor mv) {

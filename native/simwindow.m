@@ -143,7 +143,7 @@ static NSRunningApplication *launchedOver;  // the app that was frontmost when t
 // MINIMIZED in the Dock, HIDDEN not at all. The app runs the same in all of them (frames go to the window's layer;
 // with no vsync from a hidden window Host paces on its 120 Hz grid). A click on the Dock icon shows it, focused.
 enum { WIN_FRONT = 0, WIN_NOFOCUS, WIN_BACKGROUND, WIN_MINIMIZED, WIN_HIDDEN, WIN_CANVAS };
-static NSString *canvasOwner;
+static CanvasLaunch *canvasLaunch;
 static BOOL restoreCanvasWindow, canvasPreview, shareCanvasPreview;
 static void presentCanvasSheets(void);
 static BOOL hideWhenDeminiaturized, minimizeWhenUnhidden;
@@ -236,9 +236,9 @@ static void setZoom(int how);
 // activated, and becomes a regular one here; should it be active anyway, it hands activation back.
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
   if (launchMode == WIN_CANVAS) {
-    canvasJoin(canvasOwner, simWindow, shareCanvasPreview, ^(BOOL show) {
+    canvasJoin(canvasLaunch, simWindow, shareCanvasPreview, ^(BOOL show) {
       if (show || simWindow.visible || simWindow.miniaturized || NSApp.hidden) applyWindowMode(show ? WIN_FRONT : WIN_HIDDEN);
-    }, canvasPreview ? ^IOSurfaceRef(long *serial) {
+    }, openFixed ? NULL : ^{ [self quit:nil]; }, canvasPreview ? ^IOSurfaceRef(long *serial) {
       *serial = commits;
       return (__bridge IOSurfaceRef)frameLayer.contents;
     } : NULL);
@@ -759,7 +759,7 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
   window.title = title;
-  if (canvasOwner) window.subtitle = canvasOwner;
+  if (canvasLaunch) window.subtitle = canvasLaunch.owner;
   window.releasedWhenClosed = NO;
   window.contentMinSize = NSMakeSize(160, 160);
   // A display bigger than the Mac's screen (desktop, TV) opens zoomed out to fit, as Fit Screen would.
@@ -794,11 +794,24 @@ static void openWindow(int w, int h, float scale, NSString *title, int xOffset, 
   if (mode == WIN_FRONT) applyWindowMode(mode);
 }
 
-JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeCanvas(JNIEnv *env, jclass c, jstring owner, jboolean shown,
+static NSString *stringAt(JNIEnv *env, jobjectArray from, jsize i) {
+  jstring s = (*env)->GetObjectArrayElement(env, from, i);
+  const jchar *u = (*env)->GetStringChars(env, s, NULL);
+  NSString *copy = [NSString stringWithCharacters:u length:(NSUInteger)(*env)->GetStringLength(env, s)];
+  (*env)->ReleaseStringChars(env, s, u);
+  (*env)->DeleteLocalRef(env, s);
+  return copy;
+}
+
+// launch: the owner label, harness, agent, session ID and session folder (SimWindow.openWindow).
+JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeCanvas(JNIEnv *env, jclass c, jobjectArray launch, jboolean shown,
                                                                      jboolean preview, jboolean share) {
-  const jchar *u = (*env)->GetStringChars(env, owner, NULL);
-  canvasOwner = [NSString stringWithCharacters:u length:(NSUInteger)(*env)->GetStringLength(env, owner)];
-  (*env)->ReleaseStringChars(env, owner, u);
+  canvasLaunch = [CanvasLaunch new];
+  canvasLaunch.owner = stringAt(env, launch, 0);
+  canvasLaunch.harness = stringAt(env, launch, 1);
+  canvasLaunch.agent = stringAt(env, launch, 2);
+  canvasLaunch.session = stringAt(env, launch, 3);
+  canvasLaunch.home = stringAt(env, launch, 4);
   restoreCanvasWindow = shown;
   canvasPreview = preview;
   shareCanvasPreview = share;
@@ -861,12 +874,8 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeOpen(JNIEnv *env, jclass 
 
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer) {
   uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
-  // A fractional display density can leave Android rounding down while the
-  // window rounds up. Never read past a shorter direct image buffer.
-  if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) {
-    fprintf(stderr, "[apksim] skipping undersized frame for %dx%d window\n", devW, devH);
-    return;
-  }
+  // A stale or undersized frame must never be read past its direct buffer.
+  if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) return;
   IOSurfaceRef s = surfaces[nextSurface];
   nextSurface = (nextSurface + 1) % SURFACES;
   IOSurfaceLock(s, 0, NULL);
@@ -1076,7 +1085,7 @@ static void styleBars(void) {
 
 // statusPx/navPx: the bars' heights in device pixels (0 = not drawn). Icons dark when the app asked for light bars.
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeSetSystemBars(JNIEnv *env, jclass c, jint statusPx, jint navPx, jboolean darkStatus, jboolean darkNav,
-                                                                      jboolean navButtonsMode) {
+                                                                      jboolean navButtonsMode, jint cutoutLeftPx, jint cutoutRightPx) {
   onMain(^{
     if (!frameLayer) return;
     CGFloat sh = statusPx / deviceScale, nh = navPx / deviceScale, W = devW / deviceScale, H = devH / deviceScale;
@@ -1120,8 +1129,17 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeSetSystemBars(JNIEnv *env
       }
       darkHandle = -1;  // the buttons get their color below
     }
+    // The clock occupies 16..56 window points; Wi-Fi and battery occupy W-60..W-16. Zoom changes how many device pixels they cover.
+    CGFloat cutoutLeft = cutoutLeftPx / deviceScale, cutoutRight = cutoutRightPx / deviceScale;
+    CGFloat clockLeft = cutoutRightPx > cutoutLeftPx && cutoutLeft < 56 ? MAX((CGFloat)16, cutoutRight + 8) : 16;
+    CGFloat iconsRight = W - 16;
+    if (cutoutRightPx > cutoutLeftPx && cutoutLeft < iconsRight && cutoutRight > W - 60) {
+      iconsRight = MIN(iconsRight, MAX(clockLeft + 40 + 44, cutoutLeft - 8));
+    }
+    CGFloat batteryLeft = iconsRight - 24;
     // Laid out again when a bar comes or goes or the display changes size (rotation, another device, resizing).
-    if (sh != barsStatus || nh != barsNav || W != barsW || H != barsH || navButtonsMode != barsButtons) {
+    if (sh != barsStatus || nh != barsNav || W != barsW || H != barsH || navButtonsMode != barsButtons
+        || clockLayer.frame.origin.x != clockLeft || batteryLayer.frame.origin.x != batteryLeft) {
       barsButtons = navButtonsMode;
       barsStatus = sh;
       barsNav = nh;
@@ -1130,9 +1148,9 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeSetSystemBars(JNIEnv *env
       barsLayer.frame = frameLayer.bounds;
       statusLayer.hidden = sh == 0;
       statusLayer.frame = CGRectMake(0, 0, W, sh);
-      clockLayer.frame = CGRectMake(16, (sh - 15) / 2, 60, 16);
-      batteryLayer.frame = CGRectMake(W - 16 - 24, (sh - 12) / 2, 24, 12);
-      wifiLayer.frame = CGRectMake(W - 16 - 24 - 20, (sh - 11) / 2, 15, 11);
+      clockLayer.frame = CGRectMake(clockLeft, (sh - 15) / 2, 60, 16);
+      batteryLayer.frame = CGRectMake(batteryLeft, (sh - 12) / 2, 24, 12);
+      wifiLayer.frame = CGRectMake(batteryLeft - 20, (sh - 11) / 2, 15, 11);
       BOOL buttons = navButtonsMode;  // (the bar's height in points changes with the window's zoom: not a sign of it)
       handleLayer.hidden = nh == 0 || buttons;
       handleLayer.frame = CGRectMake((W - 108) / 2, H - nh / 2 - 2, 108, 4);

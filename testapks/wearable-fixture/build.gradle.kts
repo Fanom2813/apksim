@@ -12,6 +12,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -21,5 +22,10 @@ android {
 }
 
 dependencies {
-    implementation("com.google.android.gms:play-services-wearable:18.2.0")
+    // -PwearableClient=20.0.1 for another release of the client
+    val client = providers.gradleProperty("wearableClient").getOrElse("18.2.0")
+    implementation("com.google.android.gms:play-services-wearable:$client")
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

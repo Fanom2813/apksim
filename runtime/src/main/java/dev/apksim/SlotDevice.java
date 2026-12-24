@@ -86,7 +86,8 @@ final class SlotDevice {
     boolean restarted = Restarts.restarted();
     if (!restarted) seedFiles(sd);
     // --data-file is written at every launch, a restarted app's too (issue 752): it says how this app starts.
-    if (Restarts.restoreId() == null) seedDataFiles(slot);  // a task restore keeps the app’s latest writes
+    // (a task restore, an update adb installed and `am force-stop` keep the app’s latest writes)
+    if (Restarts.restoreId() == null && !Updates.justInstalled() && !Restarts.stopped()) seedDataFiles(slot);
     defaults = snapshot();
     Map<String, String> stored = read(d.resolve(SETTINGS));
     stored.forEach((k, v) -> {
@@ -340,14 +341,24 @@ final class SlotDevice {
     long now = System.nanoTime();
     if (now - nextCheck < 0) return;
     nextCheck = now + CHECK_NANOS;
-    flush();
+    flushSettings();
+  }
+
+  /** Writes CookieManager's cookies, once the app has any use for them (ShadowSimCookieManager). */
+  static volatile Runnable cookies;
+
+  /** Every way a running instance ends, and a checkpoint. Cookies only here, not every 250 ms: they are asked of WebKit. */
+  static synchronized void flush() {
+    Runnable write = cookies;
+    if (write != null) write.run();
+    flushSettings();
   }
 
   /**
    * Writes the settings if they changed. On the way out too (Host.exit, the launch's client hanging up); nothing once
    * close() has run (before Robolectric's reset after Host.run, which puts the defaults back).
    */
-  static synchronized void flush() {
+  private static synchronized void flushSettings() {
     if (LazyBinderServices.healthInitialized()) dev.apksim.health.Health.flush();  // Health Connect's records, kept beside these (health.store)
     if (dir == null) return;
     Map<String, String> now;

@@ -20,8 +20,10 @@ typedef struct {
   uint8_t *out;  // [0] keyframe flag, then Annex B
   size_t outLen, outCap;
   int ok;
+  int skipped;  // the encoder left this frame out to stay within its bit rate: no failure, the session goes on
   // MediaCodec's encoder only
-  CVPixelBufferRef yuv;  // the frame being encoded
+  int media;
+  CVPixelBufferRef frame;  // the one being encoded: 4:2:0 from an input buffer, or BGRA from an input Surface
   int fullRange, constant;
 } Encoder;
 
@@ -44,6 +46,7 @@ static const uint8_t START[4] = {0, 0, 0, 1};
 
 static void onEncoded(void *ref, void *frameRef, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
   Encoder *e = ref;
+  if (status == noErr && (flags & kVTEncodeInfo_FrameDropped)) e->skipped = 1;
   if (status != noErr || !sample || !CMSampleBufferDataIsReady(sample)) return;
   int key = 1;
   CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, false);
@@ -145,7 +148,7 @@ static int encodeFrame(Encoder *e, CVPixelBufferRef buf, jlong micros, jboolean 
     const void *v[] = {kCFBooleanTrue};
     props = CFDictionaryCreate(NULL, k, v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   }
-  e->ok = 0;
+  e->ok = e->skipped = 0;
   CMTime pts = CMTimeMake(micros, 1000000);
   OSStatus s = VTCompressionSessionEncodeFrame(e->session, buf, pts, kCMTimeInvalid, props, NULL, NULL);
   if (props) CFRelease(props);
@@ -186,7 +189,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_video_H264Encoder_nativeClose(JNIEnv *env
   Encoder *e = (Encoder *)h;
   if (!e) return;
   closeSession(e);
-  if (e->yuv) CVPixelBufferRelease(e->yuv);
+  if (e->frame) CVPixelBufferRelease(e->frame);
   free(e->out);
   free(e);
 }
@@ -208,6 +211,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_video_H264Encoder_nativeOpenYuv(JNIEnv *
   if (!e) return 0;
   e->w = w;
   e->h = h;
+  e->media = 1;
   e->fullRange = fullRange;
   if (VTCompressionSessionCreate(NULL, w, h, kCMVideoCodecType_H264, NULL, NULL, NULL, onEncoded, e, &session) != noErr) {
     free(e);
@@ -242,9 +246,22 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_video_H264Encoder_nativeOpenYuv(JNIEnv *
   return (jlong)e;
 }
 
+// MediaCodec's frame, made with the first in [format]: one for them all, as each is encoded before the call returns.
+static CVPixelBufferRef mediaFrame(Encoder *e, OSType format) {
+  if (e->frame) return e->frame;
+  const void *k[] = {kCVPixelBufferIOSurfacePropertiesKey};
+  CFDictionaryRef none = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  const void *values[] = {none};
+  CFDictionaryRef attributes = CFDictionaryCreate(NULL, k, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  CVPixelBufferCreate(NULL, e->w, e->h, format, attributes, &e->frame);
+  CFRelease(attributes);
+  CFRelease(none);
+  return e->frame;
+}
+
 /**
  * Encodes one 4:2:0 frame in a direct buffer: luma rows [stride] apart from [y], and chroma from [u] and [v], rows [chromaStride] and samples
- * [step] apart (1: planar, 2: semi-planar). The caller has checked that they are inside the buffer. Returns as nativeEncode.
+ * [step] apart (1: planar, 2: semi-planar). The caller has checked that they are inside the buffer. Returns as nativeEncode, but null for a skipped frame too.
  */
 JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncodeYuv(JNIEnv *env, jclass c, jlong h, jobject frame, jint y, jint stride,
                                                                                jint u, jint v, jint chromaStride, jint step, jlong micros,
@@ -252,19 +269,8 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncodeYuv(J
   Encoder *e = (Encoder *)h;
   const uint8_t *src = (*env)->GetDirectBufferAddress(env, frame);
   if (!e || !e->session || !src) return NULL;
-  if (!e->yuv) {
-    const void *k[] = {kCVPixelBufferIOSurfacePropertiesKey};
-    CFDictionaryRef none = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    const void *values[] = {none};
-    CFDictionaryRef attributes = CFDictionaryCreate(NULL, k, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CVPixelBufferCreate(NULL, e->w, e->h,
-                        e->fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                        attributes, &e->yuv);
-    CFRelease(attributes);
-    CFRelease(none);
-    if (!e->yuv) return NULL;
-  }
-  CVPixelBufferRef buf = e->yuv;  // one for them all: each frame is encoded before the call returns
+  CVPixelBufferRef buf = mediaFrame(e, e->fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+  if (!buf) return NULL;
   if (CVPixelBufferLockBaseAddress(buf, 0) != kCVReturnSuccess) return NULL;
   uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(buf, 0), *chroma = CVPixelBufferGetBaseAddressOfPlane(buf, 1);
   size_t lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), chromaRow = CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
@@ -290,16 +296,22 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncodeYuv(J
 
 /**
  * Encodes one frame (rows of stride bytes, the encoder's width and height of them; BGRA unless bgra is false) and
- * returns [keyframe flag] + Annex B, or null.
+ * returns [keyframe flag] + Annex B, an empty array when the encoder skipped the frame to stay within its bit rate, or
+ * null. Of nativeOpenYuv's encoder too: VideoToolbox makes 4:2:0 of it by the colours that was given.
  */
 JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIEnv *env, jclass c, jlong h, jbyteArray pixels,
                                                                             jint stride, jboolean bgra, jlong micros,
                                                                             jboolean key) {
   Encoder *e = (Encoder *)h;
   if (!e->session) return NULL;  // the ordinary session did not open after the low-latency one failed its first frame
-  CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(e->session);
   CVPixelBufferRef buf = NULL;
-  if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &buf) != kCVReturnSuccess) return NULL;
+  if (e->media) {
+    buf = CVPixelBufferRetain(mediaFrame(e, kCVPixelFormatType_32BGRA));
+    if (!buf) return NULL;
+  } else {
+    CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(e->session);
+    if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &buf) != kCVReturnSuccess) return NULL;
+  }
   CVPixelBufferLockBaseAddress(buf, 0);
   uint8_t *dst = CVPixelBufferGetBaseAddress(buf);
   size_t dstStride = CVPixelBufferGetBytesPerRow(buf);
@@ -334,15 +346,19 @@ JNIEXPORT jbyteArray JNICALL Java_dev_apksim_video_H264Encoder_nativeEncode(JNIE
   int ok = encodeFrame(e, buf, micros, key);
   // In a macOS VM (seen with macOS 15 and 26 guests on a macOS 26 host) the paravirtualized encoder opens a low-latency
   // session and then fails each frame (-12908); an ordinary session encodes there. So the first frame decides, and
-  // is encoded again: the new session's first frame is a keyframe whatever was asked for.
+  // is encoded again: the new session's first frame is a keyframe whatever was asked for. One that was skipped gets an
+  // ordinary session too, as there is no frame before it to go on from, but says nothing against the next low-latency one.
   if (!ok && e->lowLatency && !e->delivered) {
+    int skipped = e->skipped;
+    e->skipped = 0;
     closeSession(e);
     if (openSession(e, 0) == noErr) {
       ok = encodeFrame(e, buf, micros, 1);
-      if (ok) lowLatencyFails = 1;
+      if (ok && !skipped) lowLatencyFails = 1;
     }
   }
   CVPixelBufferRelease(buf);
+  if (!ok && e->skipped) return (*env)->NewByteArray(env, 0);
   if (!ok) return NULL;
   jbyteArray out = (*env)->NewByteArray(env, (jsize)e->outLen);
   if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)e->outLen, (const jbyte *)e->out);

@@ -33,7 +33,7 @@ scripts/build.sh && scripts/train.sh          # after Java changes; without trai
 scripts/build-native.sh                        # after any native/ change (no retrain needed)
 ./apksim --headless --control 7400 testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
 python3 scripts/drive.py 7400 'wait 3000' 'tap 720 1690' 'wait 3000' 'frames' 'fps' 'quit'
-scripts/relaunch.sh PORT APK [LOG]             # restart yours: a launch while the old one holds the port leaves the old build running
+scripts/relaunch.sh PORT APK [LOG] [OPTS...]   # restart yours (OPTS such as --headless go to apksim): a launch while the old one holds the port leaves the old build running
 python3 scripts/bench.py 5 <apk> [<apk>...]   # launch times, cold and warm (--cold / --warm for one, --load 2x: busy Mac)
 ./apksim --instrument TEST.apk [-e class a.B#m] APP.apk    # androidTest run; scripts/instrument.py for suites
 python3 scripts/run-quick-checks.py -j 4       # CI's quick checks
@@ -55,7 +55,7 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `launch.md`: the launcher and its JVM flags, `Main`, the AOT cache, "Warm launches" (standbys), launch and memory
   benchmarks.
 - `host.md`: `Host`'s frame loop, vsync and clock, input, the activity stack, crashes and exits, `settle`.
-- `control-commands.md`: every `--control` command and the class behind it.
+- `control-commands.md`: every `--control` command and the class behind it, and the JVM client in `client/`.
 - `mac-window.md`: "Simulator features": the window, menus, launch options, device identity, the `apksim://` screens.
 - `instrumentation-tests.md`: "Instrumentation tests": `--instrument`, `scripts/instrument.py`, the device behaviours a
   test run needs, the UiAutomator engine.
@@ -64,12 +64,15 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `robolectric-overrides.md`: apksim's copies of Robolectric classes, direct call sites, the gap tripwire (`Gaps`).
 - `rendering.md`: `HwRenderer`, AGSL on Metal, `GpuBitmaps`, "GLES". `hwui-gpu-spike.md`: the HWUI-on-GPU go/no-go.
 - `media.md`: "Video", audio, "Camera", "Per-instance costs", `Autofill`.
+- `webview.md`: WebView pages on the Mac's WKWebView (`webview/`, `webview.m`): how they stay off the network, what is not done.
 - `network.md`: "Network": the tap, record, replay, conditions, connectivity.
 - `storage-and-device.md`: data slots, /sdcard, Settings, `DevicePaths`, `SysFiles`.
 - `adb.md`: "adb device". `serve-and-beam.md`: "apksim serve", `apksim beam`, "MCP server".
 - `recording.md`: the flight recorder, `apksim replay`, journeys, `--coverage`, `--record-profile`.
+- `health-services.md`: Wear OS Health Services. `wear-tiles.md`: the `tile` command, the tile host APK.
 - `fold-and-skins.md`: folding devices, skins. `external-binders.md`: `ExternalBinders`.
 - `external-service-trace-note.md`: the Google Play services pilots (`WearablePilot`, `FusedLocationPilot`).
+- `wearable.md`: the Wearable Data Layer that `--experimental-gms-wearable` answers.
 - `native.md`: the ELF loader and the bionic shim.
 - `scripts-docs-ci.md`: every script and what it checks, the documentation site, the CI jobs and legs.
 - `test-app.md`: "The test app", "Test APKs", "Comparing with the emulator".

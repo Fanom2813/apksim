@@ -39,7 +39,14 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(32, 240, 32, 32);
+        root.setPadding(32, 160, 32, 32);
+
+        TextView startView = new TextView(this);
+        startView.setText("START pending");
+        root.addView(startView);
+        FixtureApp.localNodeAtStart
+                .addOnSuccessListener(node -> startView.setText("START OK local=" + node.getId()))
+                .addOnFailureListener(e -> startView.setText("START ERR " + formatErr(e)));
 
         nodesView = new TextView(this);
         nodesView.setText("NODES pending");
@@ -83,6 +90,10 @@ public final class MainActivity extends Activity implements MessageClient.OnMess
 
     @Override
     public void onMessageReceived(MessageEvent event) {
+        if (Commands.handles(event)) {
+            Commands.run(this, event);
+            return;
+        }
         String payload = new String(event.getData(), StandardCharsets.UTF_8);
         String line = "INBOX " + event.getPath() + "=" + payload + " from=" + event.getSourceNodeId();
         runOnUiThread(() -> inboxView.setText(line));

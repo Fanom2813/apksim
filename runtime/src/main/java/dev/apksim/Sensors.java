@@ -497,8 +497,11 @@ public final class Sensors {
     return TestActivities.testRun() && !RealTimeClock.requested();
   }
 
+  /** A periodic sensor event on the main looper: the next reading, not work that changes the screen, so `settle` ignores it. */
+  public interface Tick extends Runnable {}
+
   /** One (listener, sensor) registration: a delayed message on a Handler of its own on the app's looper. */
-  static final class Reg implements Runnable {
+  static final class Reg implements Tick {
     final SensorEventListener listener;
     final Sensor sensor;
     final Spec spec;
@@ -591,6 +594,44 @@ public final class Sensors {
   /** The sensors with this value changed (on-change ones tell their listeners now). */
   private static void changed(Spec spec) {
     for (Reg r : REGS) if (r.spec == spec && r.active && spec.mode() != CONTINUOUS) r.post();
+  }
+
+  /** Health Services on a watch. */
+  public interface BodyListener {
+    /** The heart rate (a reading that stops included) or the step count changed; by a reset, nobody walked the steps. */
+    void changed(boolean reset);
+  }
+
+  private static volatile BodyListener onBody;
+  private static volatile boolean resetting;
+
+  public static void onBody(BodyListener listener) {
+    onBody = listener;
+  }
+
+  private static void bodyChanged() {
+    BodyListener listener = onBody;
+    if (listener != null && !resetting) listener.changed(false);
+  }
+
+  /** The step counter's value. */
+  public static float steps() {
+    return steps;
+  }
+
+  /** Beats per minute, NaN while there is no reading. */
+  public static float heartRate() {
+    return heartRate;
+  }
+
+  /** Whether the app may read the heart rate, by either permission. */
+  public static boolean heartRatePermitted() {
+    return permitted(HEART);
+  }
+
+  /** The heart rate permission the app is to ask for: an app targeting 36 or later has one of its own. */
+  public static String heartRatePermission() {
+    return app().getApplicationInfo().targetSdkVersion >= 36 ? "android.permission.health.READ_HEART_RATE" : HEART.permission();
   }
 
   /** The hinge moved (`fold`): its listeners hear the new angle. */
@@ -804,6 +845,10 @@ public final class Sensors {
     if (a.length < 2 || a[1].equals("list")) return describe();
     String cmd = a[1].toLowerCase(Locale.ROOT);
     String key = ALIASES.get(cmd);
+    // A value for a sensor this kind of device never has reaches no app: say so. One taken away with `off` keeps the
+    // value set meanwhile, for when it is back.
+    String wanted = cmd.equals("tilt") || cmd.equals("shake") ? "accelerometer" : key;
+    if ((a.length > 2 || cmd.equals("shake")) && wanted != null && !kindHas(wanted)) return Answers.failed("error: this device has no " + wanted + " sensor");
     if (key != null && a.length == 3 && (a[2].equals("on") || a[2].equals("off")) && !key.equals("heart-rate") || key != null && a.length == 3 && key.equals("heart-rate") && a[2].equals("on")) {
       synchronized (LOCK) {
         if (a[2].equals("off")) REMOVED.add(key); else REMOVED.remove(key);
@@ -871,6 +916,7 @@ public final class Sensors {
             if (now != old) changed(STEPS);
             Spec det = byType(Sensor.TYPE_STEP_DETECTOR);
             if (det != null && now > old) stepEvents(det, (int) Math.min(100, now - old));
+            if (now != old) bodyChanged();
             return "steps " + (long) now;
           }
         }
@@ -879,18 +925,26 @@ public final class Sensors {
             float before = heartRate;
             heartRate = a[2].equals("off") ? Float.NaN : num(a[2]);
             if (!Float.isNaN(heartRate) && heartRate != before) changed(HEART);
+            if (Float.compare(heartRate, before) != 0) bodyChanged();
             return "heart-rate " + (Float.isNaN(heartRate) ? "off" : fmt(new float[] {heartRate}));
           }
         }
         case "reset" -> {
-          defaults();
-          synchronized (LOCK) {
-            REMOVED.clear();
+          resetting = true;  // the body changes once, below, not with each of the launch's values
+          try {
+            defaults();
+            synchronized (LOCK) {
+              REMOVED.clear();
+            }
+            rebuild();
+            syncRegs();
+            launchOptions();  // the launch's --sensor values again
+          } finally {
+            resetting = false;
           }
-          rebuild();
-          syncRegs();
-          launchOptions();  // the launch's --sensor values again
           for (Spec sp : specs()) if (sp.mode() == ON_CHANGE) changed(sp);  // on-change listeners hear their values back
+          BodyListener listener = onBody;
+          if (listener != null) listener.changed(true);
           refreshFeatures();
           return "sensors reset";
         }
@@ -898,13 +952,23 @@ public final class Sensors {
         }
       }
     } catch (NumberFormatException e) {
-      return USAGE;
+      return Answers.failed(USAGE);
     }
-    return USAGE;
+    return Answers.failed(USAGE);
   }
 
   private interface FloatSetter {
     void set(float v);
+  }
+
+  private static boolean kindHas(String key) {
+    Device d;
+    synchronized (LOCK) {
+      if (device == null) device = Device.peek();
+      d = device;
+    }
+    for (Spec s : kindSpecs(d)) if (s.key().equals(key)) return true;
+    return false;
   }
 
   private static String set(Spec spec, FloatSetter setter, float v) {
@@ -913,7 +977,7 @@ public final class Sensors {
     float[] before = present == null ? null : read(present, 0);
     setter.set(v);
     if (present != null && (before == null || before[0] != v)) changed(present);
-    return spec.key() + " " + fmt(new float[] {v}) + (present == null ? " (this device has no such sensor)" : "");
+    return spec.key() + " " + fmt(new float[] {v}) + (present == null ? " (the sensor is off)" : "");
   }
 
   /** The step detector fires once per step: n events to its listeners. */

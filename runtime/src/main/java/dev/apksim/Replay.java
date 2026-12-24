@@ -59,6 +59,12 @@ final class Replay {
     /** Frames drawn so far. */
     long frames();
 
+    /** Whether an event is to wait for a new activity's window, as it does live (Host.waitsForWindow). */
+    boolean waitsForWindow(SimWindow.Event e);
+
+    /** Whether a WebView's page has yet to say which of its fields has the focus, as it does live (Host.pageUnanswered). */
+    boolean waitsForPage();
+
     void exit(int code, String why);
   }
 
@@ -255,6 +261,27 @@ final class Replay {
     dev.apksim.net.Net.blank(out);
   }
 
+  /**
+   * Whether a character like this is among those typed with the event {@link #next} just returned: its neighbours in the
+   * journal, each less than {@code gapMs} from the one before it, as one `type` sends them.
+   */
+  boolean runHas(java.util.function.Predicate<Character> like, long gapMs) {
+    int last = next - 1;
+    int from = last;
+    while (from > 0 && typedWith(from - 1, from, gapMs)) from--;
+    for (int i = from; i == from || i < items.size() && typedWith(i - 1, i, gapMs); i++) {
+      Item it = items.get(i);
+      if (like.test(it.secret != null ? (char) it.secret.ch : (char) it.event.value())) return true;
+    }
+    return false;
+  }
+
+  private boolean typedWith(int a, int b, long gapMs) {
+    Item x = items.get(a);
+    Item y = items.get(b);
+    return x.event != null && y.event != null && x.event.type() == SimWindow.CHAR && y.event.type() == SimWindow.CHAR && y.t - x.t < gapMs;
+  }
+
   /** Whether the journal has been played and the result is known (main thread). */
   boolean done() {
     return result != null;
@@ -385,23 +412,24 @@ final class Replay {
   // ---------------------------------------------------------------- the journal
 
   /**
-   * Each loop turn (main thread): runs the commands due, and returns the input event due now (dispatched by the Host
-   * as live input), or null. The journal's clock starts once the rebuilt stack's first frame is drawn.
+   * Each loop turn (main thread): runs the command due, or returns the input event due now (dispatched by the Host as
+   * live input), or null. The journal's clock starts once the rebuilt stack's first frame is drawn.
    */
   SimWindow.Event next(boolean firstFrameDrawn, HostSide host) {
     if (result != null || !firstFrameDrawn) return null;
     long now = SystemClock.uptimeMillis();
     if (base < 0) base = now;
-    while (next < items.size()) {
+    if (next < items.size()) {
       Item it = items.get(next);
-      if (now - base < it.t - cpUptime) return null;
+      if (now - base < it.t - cpUptime || it.event != null && host.waitsForWindow(it.event)
+          || it.secret != null && host.waitsForPage()) return null;
       if (it.point && pointers == 0 && compareMode.equals("all")) compare(host, "before " + it.what, it.w - 20, it.t - cpUptime);
       if (it.point && pointers == 0 && journey != null) journey.point();
       next++;
       if (it.command != null) {
         if (journey != null && !it.command[0].equals("paste")) journey.command(it.command);
         runCommand(it, host);
-        continue;
+        return null;  // what it started or posted runs in this loop turn, before an event due with it (issue 1178)
       }
       SimWindow.Event e = it.event;
       if (journey != null) journey.event(e, it.t - cpUptime);
@@ -808,7 +836,7 @@ final class Replay {
 
   static String commandNow() {
     Replay r = current;
-    return r == null ? "error: not a replay (apksim replay BUNDLE)" : r.command();
+    return r == null ? Answers.failed("error: not a replay (apksim replay BUNDLE)") : r.command();
   }
 
   private void writeReport(String state) {

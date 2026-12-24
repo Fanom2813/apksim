@@ -8,6 +8,7 @@ import android.graphics.Picture
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RenderNode
+import android.graphics.SurfaceTexture
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
@@ -18,9 +19,12 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -127,6 +131,64 @@ class SurfaceCanvasTest {
     assertEquals(Color.BLUE, output.getPixel(24, 16))
   }
 
+  // A panel that is folded away: its producer draws on, into buffers of some size.
+  @Test fun aViewWithNoHeightStillHasBuffers() = withSurface { surface, view ->
+    view.layout(0, 0, 48, 0)
+    val canvas = surface.lockHardwareCanvas()
+    canvas.drawColor(Color.RED)
+    assertTrue("${canvas.width}x${canvas.height}", canvas.width > 0 && canvas.height > 0)
+    surface.unlockCanvasAndPost(canvas)
+  }
+
+  // An app's drawing thread that is not told to stop: it gets no Canvas while there is no texture, and nothing worse.
+  @Test fun aTextureViewLeavesItsWindowWhileAThreadDrawsIntoIt() {
+    assumeTrue(Build.FINGERPRINT == "robolectric")
+    ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+      lateinit var view: TextureView
+      scenario.onActivity { view = TextureView(it) }
+      val stop = AtomicBoolean()
+      val frames = AtomicInteger()
+      val drawing = FutureTask {
+        while (!stop.get()) {
+          val canvas = view.lockCanvas()
+          if (canvas == null) {
+            Thread.yield()
+            continue
+          }
+          canvas.drawColor(Color.RED)
+          view.unlockCanvasAndPost(canvas)
+          frames.incrementAndGet()
+        }
+      }
+      Thread(drawing).start()
+      repeat(100) {
+        val before = frames.get()
+        scenario.onActivity { activity ->
+          activity.setContentView(view)
+          view.layout(0, 0, 480, 320)
+          view.draw(Canvas())
+        }
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (frames.get() < before + 3 && !drawing.isDone && System.nanoTime() < deadline) Thread.yield()
+        scenario.onActivity { (view.parent as ViewGroup).removeView(view) }
+      }
+      stop.set(true)
+      drawing.get(10, TimeUnit.SECONDS)
+      assertTrue("${frames.get()} frames", frames.get() >= 300)
+    }
+  }
+
+  @Test fun aHardwareCanvasReachesTheTextureView() = withSurface { surface, view ->
+    val canvas = surface.lockHardwareCanvas()
+    assertEquals(48, canvas.width)
+    assertEquals(32, canvas.height)
+    canvas.drawColor(Color.GREEN)
+    surface.unlockCanvasAndPost(canvas)
+    val output = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
+    view.draw(Canvas(output))
+    assertEquals(Color.GREEN, output.getPixel(24, 16))
+  }
+
   @Test fun reusedBuffersDoNotChangeTheDisplayedFrameUntilPost() = withSurface { surface, view ->
     val output = Bitmap.createBitmap(48, 32, Bitmap.Config.ARGB_8888)
     var previous = Color.TRANSPARENT
@@ -204,6 +266,37 @@ class SurfaceCanvasTest {
     val frame = lockCanvas(null)
     frame.drawColor(color)
     unlockCanvasAndPost(frame)
+  }
+
+  // The view's handler is the app's to clear. A frame's notice lost with it would leave the view without any later one.
+  @Test fun clearingTheViewsHandlerLosesNoFrameNotice() {
+    assumeTrue(Build.FINGERPRINT == "robolectric")
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+      lateinit var surface: Surface
+      var updates = 0
+      scenario.onActivity { activity ->
+        val view = TextureView(activity)
+        activity.setContentView(view)
+        view.layout(0, 0, 48, 32)
+        view.draw(Canvas())
+        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+          override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {}
+          override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
+          override fun onSurfaceTextureDestroyed(texture: SurfaceTexture) = true
+          override fun onSurfaceTextureUpdated(texture: SurfaceTexture) { updates++ }
+        }
+        surface = Surface(checkNotNull(view.surfaceTexture))
+        surface.postColor(Color.RED)
+        checkNotNull(view.handler) { "the view is in no window" }.removeCallbacksAndMessages(null)
+      }
+      instrumentation.waitForIdleSync()
+      assertEquals("notices of the frame posted before the handler was cleared", 1, updates)
+      scenario.onActivity { surface.postColor(Color.BLUE) }
+      instrumentation.waitForIdleSync()
+      assertEquals("and of the next one", 2, updates)
+      surface.release()
+    }
   }
 
   // Observe the actual pool slot passed to a software draw, without keeping a framework read open.
@@ -291,5 +384,38 @@ class SurfaceCanvasTest {
     assertEquals(Color.GREEN, view.posted().getPixel(4, 4))
     (view.parent as ViewGroup).removeView(view)
     assertTrue(slots.last().isRecycled)
+  }
+
+  // A frame is as large as the view, and HotSpot does not count its pixels towards a collection.
+  @Test fun hardwareCanvasFramesTakeTurnsAndGoWithTheirSurface() = withSurface { surface, view ->
+    assumeTrue(Build.VERSION.SDK_INT >= 29)
+    val frames = java.util.IdentityHashMap<Bitmap, Boolean>()
+    fun post(color: Int) {
+      val canvas = surface.lockHardwareCanvas()
+      canvas.drawColor(color)
+      surface.unlockCanvasAndPost(canvas)
+      frames[view.posted()] = true
+    }
+    post(Color.RED)
+    val red = view.posted()
+    val picture = Picture()
+    view.draw(picture.beginRecording(48, 32))
+    picture.endRecording()
+    repeat(24) { post(Color.BLUE) }
+    assertEquals("a recorded frame keeps its pixels", Color.RED, red.getPixel(24, 16))
+    assertEquals(Color.BLUE, view.posted().getPixel(24, 16))
+    assertTrue("${frames.size} Bitmaps for 25 frames", frames.size <= 4)
+
+    checkNotNull(view.surfaceTexture).setDefaultBufferSize(24, 16)
+    repeat(8) { post(Color.GREEN) }
+    assertEquals(24, view.posted().width)
+    assertTrue("frames of the old size but the recorded one", frames.keys.all { it.isRecycled || it.width == 24 || it === red })
+
+    val last = view.posted()
+    surface.release()
+    assertFalse("the view shows the last one", last.isRecycled)
+    assertTrue("the others", frames.keys.all { it.isRecycled || it === last || it === red })
+    (view.parent as ViewGroup).removeView(view)
+    assertTrue(frames.keys.all { it.isRecycled })
   }
 }

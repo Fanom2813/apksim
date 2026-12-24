@@ -33,8 +33,11 @@ public final class KnownGaps {
    */
   private static final Map<String, String> USES = Map.of(
       "webview", "WebView pages do not load: the view stays blank and WebViewClient hears nothing",
+      "webview-network", "WebView does not call shouldInterceptRequest for localhost with a port or without a network, this Mac's own addresses and sites WebKit only opens with their own certificate yet: those are asked themselves",
+      "webview-input", "WebView pages have no date, time, colour or file picker, no pinch zoom and no text selection by touch yet",
+      "webview-dialogs", "WebView pages have no alert, confirm or prompt yet: each is answered as dismissed",
       "telephony-sms", "SMS are not sent: there is no radio, and no sent or delivered intent follows",
-      "microphone", "MediaRecorder records silence: there is no microphone");
+      "microphone", "MediaRecorder records silence: a simulated microphone (--mic) reaches AudioRecord only");
 
   /** The manifest's declarations apksim ignores, collected from AppInfo's parse: its tags in order. */
   static final class Declared {
@@ -139,11 +142,11 @@ public final class KnownGaps {
 
   /** Where the limitations page says more. */
   private static String page(String key) {
-    return key.equals("webview") ? PAGE + "#webview-pages" : PAGE;
+    return key.startsWith("webview") ? PAGE + "#webview-pages" : PAGE;
   }
 
   /** The app used a subsystem of {@link #USES} through {@code call}: one line on stderr, for the first use of a run. */
-  static synchronized void used(String key, String call) {
+  public static synchronized void used(String key, String call) {
     String before = System.getProperty(USED, "");
     if ((";" + before).contains(";" + key + "=")) return;
     System.setProperty(USED, before + key + "=" + call + ";");

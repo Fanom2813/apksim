@@ -64,6 +64,16 @@ final class SystemFeatures {
   static void beforeApplicationOnCreate(Application app) {
     robolectric.clear();
     apply(app, Device.peek());
+    healthServices(Device.peek());
+  }
+
+  private static boolean wasWatch;
+
+  /** Health Services is a watch's (dev.apksim.wear): no other device loads its classes. */
+  private static void healthServices(Device d) {
+    if (!d.watch() && !wasWatch) return;
+    wasWatch = d.watch();
+    dev.apksim.wear.HealthServices.install(d.watch());
   }
 
   /** The `device` command switched to another kind of device (a TV and back). */
@@ -78,6 +88,7 @@ final class SystemFeatures {
     Bluetooth.featuresChanged(app);
     Sensors.deviceChanged(app, d);
     apply(app, d);  // again, for the new kind's sensor features
+    healthServices(d);
   }
 
   /** The device's sensors changed (`sensor NAME off|on`): their android.hardware.sensor.* features follow. */
@@ -103,6 +114,7 @@ final class SystemFeatures {
     for (String f : Sensors.ALL_FEATURES) want.put(f, false);
     for (String f : Sensors.features()) want.put(f, true);
     if (Cameras.fake()) for (String f : Cameras.FEATURES) want.put(f, true);  // --camera fake
+    if (Microphone.present()) want.put(Microphone.FEATURE, true);  // --mic
     want.putAll(launchOptions());
     Map<String, Boolean> list = list();
     for (Map.Entry<String, Boolean> e : want.entrySet()) {

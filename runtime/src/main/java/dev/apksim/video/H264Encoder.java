@@ -1,5 +1,7 @@
 package dev.apksim.video;
 
+import android.graphics.Bitmap;
+
 /**
  * H.264 encoding of the screen for `apksim serve`'s video stream ({@code FrameStream}): VideoToolbox on the Mac
  * (native/h264enc.m), OpenH264 on Linux (native/linux/h264enc_linux.c, which opens libopenh264 at run time). Each call
@@ -88,11 +90,28 @@ public final class H264Encoder implements VideoEncoder {
 
   /**
    * Encodes a frame (Bitmap memory order, rows of stride bytes) presented at micros. Returns a keyframe flag byte (1
-   * for a keyframe) followed by the access unit, or null on failure.
+   * for a keyframe) followed by the access unit, an empty array for a frame it skipped, or null on failure.
    */
   @Override
   public byte[] encode(byte[] pixels, int stride, long micros, boolean key) {
     return nativeEncode(handle, pixels, stride, VideoToolbox.BITMAP_BGRA, micros, key);
+  }
+
+  private byte[] pixels;
+
+  /** Encodes a picture (ARGB_8888), brought to the encoder's size if it has another. Returns as the other does. */
+  byte[] encode(Bitmap picture, long micros, boolean key) {
+    if (picture.getWidth() != width || picture.getHeight() != height) {
+      Bitmap scaled = Bitmap.createScaledBitmap(picture, width, height, true);
+      try {
+        return encode(scaled, micros, key);
+      } finally {
+        scaled.recycle();
+      }
+    }
+    if (pixels == null || pixels.length != picture.getByteCount()) pixels = new byte[picture.getByteCount()];
+    picture.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(pixels));
+    return encode(pixels, picture.getRowBytes(), micros, key);
   }
 
   /** {@link #yuvProfiles}' bits. */
@@ -105,7 +124,8 @@ public final class H264Encoder implements VideoEncoder {
 
   /**
    * An encoder for 4:2:0 frames of an even size, or null. The colours are what the stream says of itself, as
-   * ISO/IEC 23091-2 numbers (0: nothing); the samples are encoded as they are.
+   * ISO/IEC 23091-2 numbers (0: nothing); the samples are encoded as they are. It takes pictures too ({@link #encode(Bitmap, long, boolean)}),
+   * as BT.709 in the limited range, which its colours then have to be (1, 1, 1).
    */
   static H264Encoder openYuv(int w, int h, int bps, int fps, int profile, boolean constant, boolean fullRange, int primaries,
       int transfer, int matrix) {
@@ -116,7 +136,8 @@ public final class H264Encoder implements VideoEncoder {
 
   /**
    * Encodes a 4:2:0 frame inside a direct buffer: luma rows [stride] apart from [y], chroma from [u] and [v] with rows [chromaStride] and
-   * samples [step] apart. The caller has checked that the frame is inside the buffer. Returns as {@link #encode} does.
+   * samples [step] apart. The caller has checked that the frame is inside the buffer. Returns as {@link #encode} does, but
+   * null for a skipped frame too.
    */
   byte[] encodeYuv(java.nio.ByteBuffer frame, int y, int stride, int u, int v, int chromaStride, int step, long micros, boolean key) {
     return nativeEncodeYuv(handle, frame, y, stride, u, v, chromaStride, step, micros, key);

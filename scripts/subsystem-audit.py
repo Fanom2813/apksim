@@ -36,18 +36,19 @@ STATUS = {
     'nfc': ('missing', '', 'no NFC adapter'),
     'telephony-sms': ('missing', '', 'Robolectric TelephonyManager/SmsManager stubs: no radio, SMS or calls'),
     'usb': ('missing', '', 'no USB host or accessory'),
-    'camera': ('partial', '--camera fake, camera', 'Camera2 and CameraX see a test pattern or image, not a webcam; no encoder surfaces'),
+    'camera': ('partial', '--camera fake, camera', 'Camera2 and CameraX see a test pattern or image, not a webcam; MediaRecorder records it, and an encoder\'s Surface takes it with --gles on; CameraX\'s VideoCapture does not work yet'),
     'camera-legacy': ('missing', '', 'android.hardware.Camera (the deprecated API) is not simulated'),
-    'microphone': ('missing', '', 'AudioRecord/MediaRecorder/SpeechRecognizer have no input device (audio output plays)'),
+    'microphone': ('partial', '--mic FILE.wav, mic', 'AudioRecord hears a WAV file or a test pattern; MediaRecorder records silence, SpeechRecognizer has no service'),
     'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|run|bike|drive|gpx`'),
     'biometrics': ('simulated', 'biometrics, --biometrics', 'BiometricPrompt and FingerprintManager answered by `biometrics`'),
     'keystore': ('partial', '', 'test keystore: keys persist in the clear, no use restrictions enforced'),
-    'mediacodec': ('partial', '--video, --audio', 'MediaCodec: H.264, HEVC, VP9, AAC, MP3, Opus decoders, AAC and H.264 encoders from input buffers; no AV1/VP8/Vorbis/FLAC, no encoder input Surface'),
+    'mediacodec': ('partial', '--video, --audio', 'MediaCodec: H.264, HEVC, VP9, AAC, MP3, Opus decoders, AAC and H.264 encoders, H.264 from a Surface too with --gles on; no AV1/VP8/Vorbis/FLAC'),
     'media-other': ('partial', '', 'MediaExtractor, MediaMuxer and MediaMetadataRetriever on MP4 files, MediaExtractor on Ogg Opus too; MediaPlayer keeps time without sound or picture; no MediaDrm or MediaCrypto (ExoPlayer is the path that is checked)'),
     'mediastore': ('partial', '--sdcard-file', 'MediaStore over /sdcard: insert, query, update, delete, pending items, observers; no confirmation dialogs, albums or playlists'),
-    'webview': ('missing', '', 'pages do not load: a WebView stays blank (Robolectric stand-in)'),
+    'documents': ('partial', 'pick', 'files, folders and new files from the system documents app: a folder or a new file on /sdcard only, opened files read-only; grants are not enforced or kept'),
+    'webview': ('partial', '', 'on a Mac, pages from memory and from the web, from assets and files, with cookies, history, downloads and shouldInterceptRequest; no dialogs; Linux: a WebView stays blank'),
     'background-work': ('simulated', 'jobs, services, alarms', 'WorkManager, JobScheduler, AlarmManager and services run on the simulated clock'),
-    'native-gles': ('missing', '', 'GLES called from native libraries is a stub (`--gles` covers the Java GLES20/30 API only)'),
+    'native-gles': ('partial', '--gles', 'EGL, GLES and ANativeWindow called from native libraries work on an Apple Silicon Mac with ANGLE (the Android SDK emulator has it, or APKSIM_GLES_DIR) and in the Linux image (Mesa, on the CPU), stubs without either'),
     'native-audio': ('missing', '', 'OpenSL ES / AAudio missing by default (macOS APKSIM_AAUDIO=1 enables muted PCM callback output)'),
 }
 
@@ -93,6 +94,8 @@ RULES = {
     'keystore': [('t', r'^Landroid/security/keystore/'), ('s', r'^AndroidKeyStore$'), ('t', r'^Landroid/security/KeyChain')],
     'mediacodec': [('t', r'^Landroid/media/(MediaCodec|MediaCodecList|MediaCodecInfo|MediaFormat)$'), ('n', r'^AMediaCodec\w*$')],
     'media-other': [('t', r'^Landroid/media/(MediaPlayer|MediaExtractor|MediaMuxer|MediaMetadataRetriever|MediaDrm|MediaCrypto)$')],
+    'documents': [('t', r'^Landroid/provider/DocumentsContract(\$\w+)*$|^Landroidx/documentfile/'),
+                  ('s', r'^android\.intent\.action\.(OPEN_DOCUMENT|OPEN_DOCUMENT_TREE|CREATE_DOCUMENT|GET_CONTENT)$')],
     'mediastore': [('t', r'^Landroid/provider/MediaStore(\$\w+)*$|^Landroid/media/MediaScannerConnection$')],
     'webview': [('t', r'^Landroid/webkit/(WebView|WebViewClient|WebChromeClient|CookieManager|WebSettings)$'), ('t', r'^Landroidx/webkit/')],
     'background-work': [('t', r'^Landroidx/work/(WorkManager|Worker|CoroutineWorker|ListenableWorker|OneTimeWorkRequest|PeriodicWorkRequest|WorkRequest|Configuration)$'),
@@ -217,12 +220,13 @@ RES_ATTRS = {0x01010003: 'name', 0x0101020c: 'minSdkVersion', 0x01010270: 'targe
              0x0101028e: 'required', 0x01010281: 'glEsVersion', 0x01010024: 'value',
              0x01010591: 'isSplitRequired', 0x0101064e: 'requiredSplitTypes',
              0x01010011: 'process', 0x010103a9: 'isolatedProcess', 0x0101000b: 'sharedUserId',
-             0x0101064d: 'sharedUserMaxSdkVersion', 0x0101000e: 'enabled'}
+             0x0101064d: 'sharedUserMaxSdkVersion', 0x0101000e: 'enabled', 0x01010202: 'targetActivity'}
 
 
-def parse_axml(d):
+def parse_axml(d, ends=False):
     """Yield (element name, {attribute name: value}) for each start tag of a binary manifest. Attributes are keyed by
-    their resource id's name when they have one, else by their name when it is in the android namespace or none."""
+    their resource id's name when they have one, else by their name when it is in the android namespace or none.
+    With ends=True, also yield (element name, None) for each end tag, in document order."""
     typ, hsz, size = struct.unpack_from('<HHI', d, 0)
     if typ != 0x0003:
         raise ValueError('not binary XML')
@@ -282,6 +286,9 @@ def parse_axml(d):
                     val = vdata
                 attrs[key] = val
             yield name, attrs
+        elif t == 0x0103 and ends:
+            idx = struct.unpack_from('<i', d, pos + 20)[0]
+            yield (pool[idx] if 0 <= idx < len(pool) else ''), None
         pos += sz
 
 

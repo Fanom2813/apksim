@@ -1,6 +1,10 @@
 package dev.apksim.composeapp
 
 import android.graphics.SurfaceTexture
+import android.os.ParcelFileDescriptor
+import android.os.SharedMemory
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -8,6 +12,9 @@ import java.io.File
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -30,12 +37,170 @@ class NativeLoaderTest {
   @get:Rule val timeout: Timeout = Timeout.seconds(60)
 
   // A library loaded first as another's dependency, then by the app: ART runs its JNI_OnLoad then (fbjni under React
-  // Native's SoLoader registers its natives there). apksim ran it only for a library not loaded before.
+  // Native's SoLoader registers its natives there). apksim ran it only for a library not loaded before. The parent has its
+  // own JNI_OnLoad, so nothing but the child's load can register childValue.
   @Test fun jniOnLoadRunsForALibraryFirstLoadedAsADependency() {
     OnLoadFixture.loadParentThenChild()
     assertEquals(false, OnLoadFixture.probeInitialized)
     assertEquals(42, OnLoadFixture.childValue())
     assertEquals(43, OnLoadFixture.parentValue())
+  }
+
+  // A library without a JNI_OnLoad gets the first one of those it needs, breadth first: ART asks bionic's dlsym, which
+  // looks through them all (issue 1135: a Swift app's own library has none, and Skip's bridge under it does). It runs once
+  // for each library that Java loads, so again when the one that has it, or another that needs it, is loaded too.
+  @Test fun jniOnLoadOfADependencyRunsForALibraryWithout() {
+    assertEquals("has its own", listOf("own"), OnLoadDepsFixture.load("own"))
+    assertEquals("needs mid, which needs deep, and near", listOf("near"), OnLoadDepsFixture.load("root"))
+    assertEquals("loaded before", emptyList<String>(), OnLoadDepsFixture.load("root"))
+    assertEquals("needs deep", listOf("deep"), OnLoadDepsFixture.load("mid"))
+    assertEquals("first load from Java", listOf("near"), OnLoadDepsFixture.load("near"))
+    assertEquals("first load from Java", listOf("deep"), OnLoadDepsFixture.load("deep"))
+    for (name in listOf("own", "mid", "near", "deep")) assertEquals(emptyList<String>(), OnLoadDepsFixture.load(name))
+  }
+
+  // Exported Java_* functions in direct and transitive DT_NEEDED dependencies are bound when their dependent library is
+  // loaded (matching ART's FindNativeMethod -> bionic dlsym(handle)), with the loaded library taking precedence over its
+  // dependencies. The child's JNI_OnLoad runs too, as the parent has none.
+  @Test fun javaSymbolsInDtNeededDependenciesAreBound() {
+    DepJavaFixture.loadParentOnly()
+    // Load an unrelated library afterwards exporting depjava_grand_helper (999) so dlsym(parent_handle, ...) can only
+    // return 30 by searching parent's DT_NEEDED local group rather than falling back to newest-first global lookup.
+    DepJavaFixture.loadOther()
+    assertEquals(10, DepJavaFixture.parentValue())
+    assertEquals(20, DepJavaFixture.childValue())
+    assertEquals(30, DepJavaFixture.grandValue())
+    assertEquals(1, DepJavaFixture.shadowedValue())
+    assertEquals(30, DepJavaFixture.dlsymHandleDep())
+    assertEquals(true, DepJavaFixture.childOnLoadRan)
+  }
+
+  // Loading a dependent library afterwards must not re-bind an already-loaded dependency's Java_* export over a
+  // function registered via RegisterNatives in that dependency's JNI_OnLoad. The dependent library has its own JNI_OnLoad:
+  // else the dependency's would run again and register the function anew.
+  @Test fun rebindingDependencyDoesNotOverwriteRegisterNatives() {
+    DepJavaFixture.loadReg()
+    assertEquals(200, DepJavaFixture.registeredOverride())
+    DepJavaFixture.loadRegUser()
+    assertEquals(200, DepJavaFixture.registeredOverride())
+    assertEquals(201, DepJavaFixture.regUserValue())
+  }
+
+  // FindClass from a native method, long after JNI_OnLoad (React Native's merged library registers each part's natives so):
+  // ART loads the class and leaves it uninitialized. HotSpot's initializes it (issue 1131).
+  @Test fun findClassFromANativeMethodDoesNotInitialize() {
+    OnLoadFixture.loadParentThenChild()
+    assertTrue(OnLoadFixture.findClassOnNativeThread("android/os/Bundle"))
+    // On a thread the library attached a device has no app classes (its system loader is asked), apksim the app's.
+    val foundOnThread = OnLoadFixture.findClassOnNativeThread("dev/apksim/composeapp/LaterProbe")
+    assertEquals(android.os.Build.FINGERPRINT == "robolectric", foundOnThread)
+    assertFalse("initialized from a native thread", OnLoadFixture.laterProbeInitialized)
+    val found = OnLoadFixture.findClass("dev/apksim/composeapp/LaterProbe")
+    assertFalse("initialized", OnLoadFixture.laterProbeInitialized)
+    assertEquals(LaterProbe::class.java, found)
+    assertEquals(Array<LaterProbe>::class.java, OnLoadFixture.findClass("[Ldev/apksim/composeapp/LaterProbe;"))
+    assertEquals(IntArray::class.java, OnLoadFixture.findClass("[I"))
+    assertEquals(String::class.java, OnLoadFixture.findClass("java/lang/String"))
+    val missing = assertThrows(Throwable::class.java) { OnLoadFixture.findClass("dev/apksim/composeapp/NoSuchClass") }
+    assertTrue("$missing", missing is ClassNotFoundException || missing is NoClassDefFoundError)
+    LaterProbe()
+    assertTrue(OnLoadFixture.laterProbeInitialized)
+  }
+
+  // NewObjectArray's class is another that HotSpot initializes and ART does not.
+  @Test fun aNativeMethodsArrayDoesNotInitializeItsClass() {
+    OnLoadFixture.loadParentThenChild()
+    val empty = OnLoadFixture.newArray(ElementProbe::class.java, 2, null)
+    assertFalse("initialized", OnLoadFixture.elementInitialized)
+    assertEquals(Array<ElementProbe>::class.java, empty.javaClass)
+    assertEquals(listOf(null, null), empty.toList())
+    val element = ElementProbe()
+    assertEquals(listOf(element, element, element), OnLoadFixture.newArray(ElementProbe::class.java, 3, element).toList())
+    assertEquals(Array<IntArray>::class.java, OnLoadFixture.newArray(IntArray::class.java, 0, null).javaClass)
+  }
+
+  // Issue 1131's deadlock: one thread holds a lock and looks up a class, whose initializer runs on another and waits
+  // for that lock (ReactNativeJniCommonSoLoader.staticInit, taken by NativeArray's and NativeMap's initializers).
+  @Test fun findClassDoesNotWaitForAnotherThreadsInitializer() {
+    OnLoadFixture.loadParentThenChild()
+    val lock = Any()
+    val initializing = CountDownLatch(1)
+    OnLoadFixture.onColdInitializer = Runnable {
+      initializing.countDown()
+      synchronized(lock) {}
+    }
+    val initializer = thread(start = false, isDaemon = true, name = "initializer") { ColdClass() }
+    val lookup = thread(start = false, isDaemon = true, name = "lookup") {
+      synchronized(lock) {
+        initializer.start()
+        initializing.await()
+        OnLoadFixture.findClass("dev/apksim/composeapp/ColdClass")
+      }
+    }
+    lookup.start()
+    lookup.join(20_000)
+    assertFalse("FindClass waits for the initializer, which waits for its caller's lock", lookup.isAlive)
+    initializer.join(20_000)
+    assertFalse(initializer.isAlive)
+  }
+
+  // A class may not be initialized before the superclass whose initializer registers its natives is done: FindClass
+  // that initialized LateMiddle on the thread initializing LateBase let another make a LateLeaf (UnsatisfiedLinkError:
+  // WritableNativeMap.initHybrid).
+  @Test fun aSubclassIsNotUsableWhileItsBaseRegistersItsNatives() {
+    OnLoadFixture.loadParentThenChild()
+    val value = AtomicReference<Result<Int>?>()
+    val other = thread(start = false, isDaemon = true, name = "other") { value.set(runCatching { LateLeaf().value() }) }
+    OnLoadFixture.onBetweenLookups = Runnable {
+      other.start()
+      other.join(2_000)  // it waits for this thread to have initialized LateBase
+    }
+    LateBase()
+    other.join(20_000)
+    assertEquals(Result.success(77), value.get())
+  }
+
+  // Packaged libraries whose DT_SONAME differs from their filename (e.g. libfoo.so with DT_SONAME libfoo.so.1):
+  // bare names (DT_NEEDED, bare dlopen) match already-loaded libraries by DT_SONAME (oldest/first-loaded winning on
+  // duplicates), on-disk lookup is strictly by filename (no directory scan), and path loads deduplicate by file/inode
+  // rather than matching another library's DT_SONAME.
+  @Test fun dtNeededAndDlopenMatchLoadedLibrariesBySoname() {
+    SonameFixture.loadDep1ThenUser1()
+    assertEquals(43, SonameFixture.user1Value())
+    assertEquals(42, SonameFixture.dlopenLoadedBySoname())
+    // Duplicate DT_SONAME: the first-loaded library wins, matching bionic.
+    SonameFixture.loadDep1Dup()
+    assertEquals(42, SonameFixture.dlopenLoadedBySoname())
+    // Unloaded libraries are not discovered on disk by DT_SONAME (matching bionic).
+    assertEquals(1, SonameFixture.dlopenUnloadedBySoname())
+    assertThrows(UnsatisfiedLinkError::class.java) { SonameFixture.loadUser2Only() }
+    // Once preloaded by filename, DT_NEEDED and dlopen find it by DT_SONAME without double-init.
+    SonameFixture.loadDep2()
+    SonameFixture.loadUser2Only()
+    assertEquals(99, SonameFixture.user2Value())
+    assertEquals(99, SonameFixture.dlopenDep2BySoname())
+    assertEquals(1, SonameFixture.dep2Inits())
+    SonameFixture.loadDep2()
+    assertEquals(1, SonameFixture.dep2Inits())
+    // Path loads must not match another library's DT_SONAME: libsonameclash_v2.so carries DT_SONAME libsonameclash.so,
+    // yet loading sonameclash must still map libsonameclash.so and run its JNI_OnLoad.
+    SonameFixture.loadClashV2()
+    assertEquals(2, SonameFixture.clashV2Value())
+    assertFalse(SonameFixture.clashRealOnLoadRan)
+    val dir = InstrumentationRegistry.getInstrumentation().targetContext.applicationInfo.nativeLibraryDir
+    val clashPath = dir?.let { File(it, "libsonameclash.so") }
+    if (clashPath != null && clashPath.isFile) {
+      assertEquals(0, SonameFixture.dlopenClashSource(clashPath.path, true))
+    }
+    assertEquals(0, SonameFixture.dlopenClashSource("/data/app/fake/lib/arm64/libsonameclash.so", true))
+    SonameFixture.loadClash()
+    assertTrue(SonameFixture.clashRealOnLoadRan)
+    assertEquals(1, SonameFixture.clashValue())
+    if (clashPath != null && clashPath.isFile) {
+      assertEquals(1, SonameFixture.dlopenClashSource(clashPath.path, true))
+    }
+    assertEquals(1, SonameFixture.dlopenClashSource("/data/app/fake/lib/arm64/libsonameclash.so", true))
+    assertEquals(1, SonameFixture.dlopenClashSource("libsonameclash.so", true))
   }
 
   // dlsym(RTLD_NEXT) from an interposer (a library defining __cxa_throw or getpagesize that forwards to the real one):
@@ -49,6 +214,48 @@ class NativeLoaderTest {
     assertEquals(123, OnLoadFixture.rtldNextChain())
     assertEquals(301, OnLoadFixture.rtldNextLater())
     assertEquals("ok", LoaderFixture.check("rtldNext"))
+  }
+
+  // An import is the library's own, or that of one it needs, directly or not: never that of a library the app loaded
+  // beside it (apksim took the newest definition in any library, a variable for a function among them).
+  @Test fun importsAreLookedUpInWhatTheLibraryNeeds() {
+    ScopeFixture.load()
+    assertEquals("ok", ScopeFixture.check())
+  }
+
+  // The libraries one load brings are one group: a weak import of one finds a function of another, which it does not say
+  // that it needs, because the library that was asked for needs both.
+  @Test fun aLoadsLibrariesFindEachOther() {
+    ScopeFixture.loadRoot()
+    assertEquals(2, ScopeFixture.childsAnswer())
+  }
+
+  // An import that is not weak, of a function no library of the group has: a device refuses to load the library. Here a
+  // library the app loaded before answers (999; a stub would answer -1), for the apps that leave out a DT_NEEDED.
+  @Test fun aStrongImportFallsBackToTheAppsOtherLibraries() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    ScopeFixture.loadOther()
+    ScopeFixture.loadStray()
+    assertEquals(999, ScopeFixture.callWhatIsNotNeeded())
+  }
+
+  // A function's name may be a variable's in a library that is needed (folly's pointers named as jemalloc's functions):
+  // neither the call nor the question whether the function is there finds it. A device would jump into the variable.
+  @Test fun aCallIsNeverBoundToAVariable() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    ScopeFixture.load()
+    ScopeFixture.loadLoose()
+    assertEquals(-1, ScopeFixture.callWhatIsData())
+    // Only its address is asked for, but the import says it is a function's.
+    assertFalse(ScopeFixture.hasTyped())
+  }
+
+  // The limit of that: an address of which the file does not say what it is of is a variable's as well as a function's
+  // (the relocations are the same), and has to be found, as on a device.
+  @Test fun anAddressAloneMayBeAVariables() {
+    ScopeFixture.load()
+    ScopeFixture.loadLoose()
+    assertTrue(ScopeFixture.hasShown())
   }
 
   // SoLoader (React Native) makes a File of ApplicationInfo.nativeLibraryDir (apksim left it null: a
@@ -320,6 +527,15 @@ class NativeLoaderTest {
   // setpriority on a thread of the process succeeds, as on a device (Flutter's engine logs a failure otherwise).
   @Test fun setpriorityOnOwnThreadsSucceeds() = assertEquals("ok", LoaderFixture.check("priority"))
 
+  // Flutter's debug engine: Dart lets go of the pages of a snapshot it reads again later.
+  @Test fun aLibrarysConstantsOutlastMadvise() = assertEquals("ok", LoaderFixture.check("dontNeed"))
+
+  // An allocator that gives back part of a static arena counts on zeros there. macOS keeps what any such memory held.
+  @Test fun aLibrarysUninitialisedDataIsZeroAfterMadvise() {
+    assumeTrue(!mac)
+    assertEquals("ok", LoaderFixture.check("dontNeedZeroes"))
+  }
+
   // What Dart's event handler and Rust's mio need first (every Flutter app aborted at pipe2): pipe2's flags, eventfd's
   // counter, epoll level-triggered, edge-triggered and one-shot, and the API-26 system property calls.
   @Test fun pipe2TakesLinuxFlags() = assertEquals("ok", LoaderFixture.check("pipe2"))
@@ -327,6 +543,9 @@ class NativeLoaderTest {
   @Test fun eventfdCountsLikeLinux() = assertEquals("ok", LoaderFixture.check("eventfd"))
 
   @Test fun epollLevelEdgeAndOneShot() = assertEquals("ok", LoaderFixture.check("epoll"))
+
+  // close(-1) and close(AT_FDCWD), which Flutter's file code does, are EBADF and write to no table.
+  @Test fun closeOfANegativeDescriptorWritesNothing() = assertEquals("ok", LoaderFixture.check("closebadfd"))
 
   @Test fun systemPropertiesFindAndReadBack() = assertEquals("ok", LoaderFixture.check("properties"))
 
@@ -372,6 +591,9 @@ class NativeLoaderTest {
 
   @Test fun variadicFunctionsReadTheirArguments() = assertEquals("ok", libc("variadics"))
 
+  // As many as the format has: a UUID parser's 17 (12 were passed on, and the rest was stored where the stack said).
+  @Test fun scanfStoresThroughEveryPointer() = assertEquals("ok", libc("scans"))
+
   // On Linux printf's wide conversions are glibc's, by the process's locale ("C" in the image).
   @Test fun wideTextIsUtf8InFormats() {
     assumeTrue(mac)
@@ -411,6 +633,35 @@ class NativeLoaderTest {
     assertEquals("setitimer was bound (errno 0)", MissingFixture.refused())
   }
 
+  // What every app process of a device has: ANDROID_ROOT, /proc/self/exe as a link to app_process, which is there (the
+  // Dart VM reads the link as it starts, Swift's Foundation takes the program's folder for its main bundle: issue 1135), /system/etc/fonts.xml and the fonts under /system/fonts (Skia's Android font manager). Not in
+  // the Linux image, whose /proc/self/exe is the JVM's.
+  @Test fun aDevicesEnvironmentAndSystemFilesAreThere() {
+    assumeTrue(mac || System.getProperties().stringPropertyNames().none { it.startsWith("apksim.") })
+    assertEquals("ok", libc("deviceFiles"))
+  }
+
+  // __pread64_chk (a debug Flutter engine's), __sendto_chk and the like, and ppoll.
+  @Test fun fortifiedCallsAreThere() =
+    assertEquals("ok", FortifyFixture.check(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path))
+
+  // What a Rust async runtime (tokio) sets up as it is built: epoll, its eventfd waker, the signal socket pair.
+  @Test fun anAsyncRuntimesPollerAndWakersAreBuilt() = assertEquals("ok", libc("asyncRuntime"))
+
+  // Rust's thread parking: the futex system call's FUTEX_WAIT_BITSET (a deadline on CLOCK_MONOTONIC) and its wake.
+  @Test fun futexWaitsUntilADeadlineOrAWake() = assertEquals("ok", libc("futex"))
+
+  // Swift's libdispatch: the futex system call's locks that name their owner (issue 1166), as Linux's kernel has them:
+  // the word's bits and the errors, deadlines and a lock handed on, and many threads at a few locks (futexfixture.c).
+  @Test fun piFutexesKeepTheirOwnerInTheWord() = assertEquals("ok", libc("piFutex"))
+
+  @Test fun aPiFutexIsHandedToTheThreadThatWaits() = assertEquals("ok", libc("piFutexOwner"))
+
+  @Test fun contendedPiFutexesLetOneThreadIn() = assertEquals("ok", libc("piFutexContended"))
+
+  // Realm sets room aside for its file (issue 1179); as an import nothing implemented, it threw as the database opened.
+  @Test fun roomIsSetAsideForAFile() = assertEquals("ok", libc("room"))
+
   // The same numbers, structs and types as bionic's where the host's differ: error numbers, long double, rounding
   // modes, regex_t, passwd, pathconf, sendfile, getnameinfo, the __sF streams (hostfixture.c).
   @Test fun numbersAndLongDoublesAreAndroids() = assertEquals("ok", libc("numbers"))
@@ -433,7 +684,34 @@ class NativeLoaderTest {
   // /proc/self/stat and status, read as crash reporters do (a Mac has no /proc): Java's opens are ProcFilesTest's.
   @Test fun aLibraryReadsItsOwnProcessInProc() = assertEquals("ok", libc("proc"))
 
+  // /proc/self/limits, fd and task (issue 1095): the limits getrlimit gives, a descriptor's number as a path that can be
+  // listed, read and opened again, and the threads by the numbers gettid gives.
+  @Test fun aLibraryReadsItsLimitsOpenFilesAndThreadsInProc() = assertEquals("ok", libc("procLists"))
+
+  // A thread that native code named from another, which macOS cannot do itself, and that Java's setName then names.
+  @Test fun aThreadHasTheNameItWasGivenLast() {
+    var said = ""
+    kotlin.concurrent.thread { said = libc("javaNames") }.join()
+    assertEquals("ok", said)
+  }
+
   @Test fun filesAndSocketsTransferAsOnAndroid() = assertEquals("ok", libc("transfers"))
+
+  // QUIC libraries import both; macOS has neither (issue 1058).
+  @Test fun recvmmsgAndSendmmsgTakeSeveralDatagrams() = assertEquals("ok", libc("messages"))
+
+  @Test fun extendedAttributesAreLinuxs() = assertEquals("ok", libc("attributes"))
+
+  // FrameworkNativesTest has Java's. On Linux the kernel's own calls answer native code, and tell of the mark.
+  @Test fun apksimsMarkOnAPushedFileIsNotTheApps() {
+    assumeTrue(mac)
+    val file = java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "pushed").apply { createNewFile() }
+    val host = java.nio.file.Files.getFileAttributeView(file.toPath(), java.nio.file.attribute.UserDefinedFileAttributeView::class.java)
+    host.write("apksim.pushed", java.nio.ByteBuffer.wrap(byteArrayOf(1)))
+    assertEquals("ok", libc("pushed"))
+    assertEquals(listOf("apksim.pushed"), host.list())
+    file.delete()
+  }
 
   // What cpuinfo (ONNX Runtime, XNNPACK, PyTorch) reads as its library loads, and gives up without: the processors'
   // lists in /sys and /proc/cpuinfo, through open, stdio, opendir and system calls (processorfixture.c; issue 1045).
@@ -481,6 +759,112 @@ class NativeLoaderTest {
 
   // nftw's struct stat (macOS) and FTW_ numbers (glibc).
   @Test fun nftwAndFtwWalkAsAndroids() = assertEquals("ok", libc("walk"))
+
+  // <fts.h> (issue 1135): FTS, FTSENT and the stat in it have a layout of bionic's own.
+  @Test fun ftsWalksAsAndroids() = assertEquals("ok", libc("fts"))
+
+  // As Swift's Foundation lists the certificates: the entries are at the device's paths, and can be opened there.
+  @Test fun ftsListsAFolderOfTheDevice() = assertEquals("ok", libc("ftsDevice"))
+
+  // android/sharedmem.h (issue 1173): made, mapped twice, protected and closed in native code.
+  @Test fun sharedMemoryIsAndroids() = assertEquals("ok", libc("sharedMemory"))
+
+  // The same region in Java and in native code, whichever takes its protection away.
+  @Test fun sharedMemoryGoesBetweenJavaAndNativeCode() {
+    val (read, write) = OsConstants.PROT_READ to OsConstants.PROT_WRITE
+    SharedMemory.create("java", 5000).use { memory ->
+      val before = memory.mapReadWrite()
+      before.put(0, 7)
+      val fd = LoaderFixture.sharedFromJava(memory)
+      assertTrue("dupFromJava is $fd", fd >= 0 && fd != LoaderFixture.sharedFromJava(memory).also { FdFixture.close(it) })
+      assertEquals(5000, LoaderFixture.sharedSize(fd))
+      assertEquals("the byte Java wrote", 7, LoaderFixture.sharedByte(fd, 8))
+      assertEquals("the byte native code wrote", 8.toByte(), before[0])
+      assertTrue(memory.setProtect(read))
+      assertEquals("a native map to write", -OsConstants.EPERM, LoaderFixture.sharedByte(fd, 9))
+      before.put(0, 10)
+      assertEquals(10, LoaderFixture.sharedByte(fd, 0))
+      assertEquals(OsConstants.EINVAL, LoaderFixture.sharedProtect(fd, read or write))
+      FdFixture.close(fd)
+      SharedMemory.unmap(before)
+    }
+    val memory = SharedMemory.create("native", 1)
+    val fd = LoaderFixture.sharedFromJava(memory)
+    assertEquals(0, LoaderFixture.sharedProtect(fd, read))
+    val refused = assertThrows(ErrnoException::class.java) { memory.mapReadWrite() }
+    assertEquals(OsConstants.EPERM, refused.errno)
+    assertFalse("protection given back", memory.setProtect(read or write))
+    assertEquals(0.toByte(), memory.mapReadOnly()[0])
+    memory.close()
+    assertEquals("a duplicate outlives the memory", 1, LoaderFixture.sharedSize(fd))
+    FdFixture.close(fd)
+    assertEquals("a closed SharedMemory", -1, LoaderFixture.sharedFromJava(memory))
+    assertEquals("null", -1, LoaderFixture.sharedFromJava(null))
+    ParcelFileDescriptor.createPipe().forEach {
+      assertEquals("another class with a getFd", -1, LoaderFixture.sharedFromJava(it))
+      it.close()
+    }
+  }
+
+  // A region native code made has no name on the disk, only descriptors (issues 1171 and 1173).
+  @Test fun aNativeRegionIsASharedMemory() {
+    val fd = LoaderFixture.sharedCreate(5000)
+    assertEquals(0, LoaderFixture.sharedByte(fd, 7))
+    SharedMemory.fromFileDescriptor(ParcelFileDescriptor.adoptFd(fd)).use { memory ->
+      assertEquals(5000, memory.size)
+      val map = memory.mapReadWrite()
+      assertEquals(7.toByte(), map[0])
+      SharedMemory.unmap(map)
+      assertTrue(memory.setProtect(OsConstants.PROT_READ))
+      assertEquals(OsConstants.EPERM, assertThrows(ErrnoException::class.java) { memory.mapReadWrite() }.errno)
+      val copy = LoaderFixture.sharedFromJava(memory)
+      assertEquals("a native map to write", -OsConstants.EPERM, LoaderFixture.sharedByte(copy, 9))
+      FdFixture.close(copy)
+    }
+  }
+
+  // pthread_cleanup_push and pop are functions in Android's libc, whose handlers its pthread_exit runs.
+  @Test fun aThreadRunsWhatItPushedAsItEnds() = assertEquals("ok", libc("threadEnd"))
+
+  @Test fun anotherThreadsNumberIsItsGettid() = assertEquals("ok", libc("threadNumber"))
+
+  // Signal masks, and signals a thread blocks, sends to itself and takes (issue 1174): the shim's own, not the host's.
+  // Before, a blocked signal ended the process.
+  @Test fun signalMasksAreKeptByThread() = assertEquals("ok", libc("signalMasks"))
+
+  @Test fun aBlockedSignalWaitsUntilItIsTaken() = assertEquals("ok", libc("signalQueue"))
+
+  @Test fun signalfdReadsBlockedSignals() = assertEquals("ok", libc("signalfd"))
+
+  // On a device the process's other threads block none of these, and one of them would take the signal.
+  @Test fun aSignalToTheProcessWaitsForItsSender() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    assertEquals("ok", libc("processSignals"))
+  }
+
+  // A thread whose library has blocked everything still runs Java: the JVM's own signals (a null pointer is a SIGSEGV
+  // it catches, a thread is asked for its stack) are not what the library blocked.
+  @Test fun javaRunsOnAThreadThatBlocksEverySignal() {
+    assertEquals("ok", libc("blockAll"))
+    try {
+      val nothing: java.util.concurrent.atomic.AtomicReference<Collection<String>?> = java.util.concurrent.atomic.AtomicReference(null)
+      repeat(20_000) {
+        try {
+          java.util.ArrayList(nothing.get())
+          throw AssertionError("a list of null")
+        } catch (e: NullPointerException) {
+          // expected
+        }
+      }
+      Runtime.getRuntime().gc()
+      val me = Thread.currentThread()
+      var stack: Array<StackTraceElement>? = null
+      Thread { stack = me.stackTrace }.apply { start(); join() }
+      assertTrue("no stack of this thread", stack!!.any { it.methodName == "javaRunsOnAThreadThatBlocksEverySignal" })
+    } finally {
+      assertEquals("ok", libc("unblockAll"))
+    }
+  }
 
   // Overloaded natives bound by their long JNI names, one naming a nested class (LoaderFixture$Callback, spelled
   // _00024 in the symbol): the binder compared against an unescaped '$' and left it unbound (issue 813).
@@ -541,6 +925,49 @@ class NativeLoaderTest {
     } finally {
       thread.quitSafely()
     }
+  }
+
+  // The NDK's AChoreographer, by dlsym as engines look for it: 20 frames in a row with increasing vsync times on
+  // CLOCK_MONOTONIC, a delayed callback, a vsync callback with its timeline, the refresh rate. On a native thread's
+  // looper, which no Java call was made on, and then on the main thread's and a HandlerThread's.
+  @Test fun aNativeThreadsChoreographerRunsFrameCallbacks() {
+    assertEquals("ok", LoaderFixture.check("choreographerThread"))
+    val displays = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(android.hardware.display.DisplayManager::class.java)
+    val hz = displays.getDisplay(android.view.Display.DEFAULT_DISPLAY).refreshRate
+    assertEquals("the refresh rate it was told", hz, 1_000_000f / LoaderFixture.check("choreographerPeriod").toInt(), 1f)
+  }
+
+  @Test fun theMainThreadsChoreographerRunsFrameCallbacks() {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    choreographer { instrumentation.runOnMainSync(it) }
+  }
+
+  @Test fun aHandlerThreadsChoreographerRunsFrameCallbacks() {
+    val thread = android.os.HandlerThread("choreographer-fixture").apply { start() }
+    try {
+      choreographer { android.os.Handler(thread.looper).post(it) }
+    } finally {
+      thread.quitSafely()
+    }
+  }
+
+  private fun choreographer(run: (Runnable) -> Unit) {
+    fun there(name: String): String {
+      val latch = java.util.concurrent.CountDownLatch(1)
+      var r = ""
+      run { r = LoaderFixture.check(name); latch.countDown() }
+      assertTrue("$name never ran", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      return r
+    }
+    assertEquals("ok", there("choreographerStart"))
+    val end = System.nanoTime() + 10_000_000_000L
+    var result = LoaderFixture.check("choreographerResult")
+    while (result.startsWith("waiting") && System.nanoTime() < end) {
+      Thread.sleep(10)
+      result = LoaderFixture.check("choreographerResult")
+    }
+    assertEquals("ok", there("choreographerStop"))
+    assertEquals("ok", result)
   }
 
   private fun awaitHits(want: String) {
@@ -631,6 +1058,12 @@ class NativeLoaderTest {
       e.message.orEmpty().contains("lib/x86_64/libpagefixtureskipped.so is skipped"))
   }
 
+  // libcodefixture.so: a library that writes code at run time asks the processor for its cache lines to flush them
+  // (compiler-rt's __clear_cache, in Dart's JIT and libffi). macOS ends the process at that instruction.
+  @Test fun theCacheLineSizesCanBeRead() = assertEquals("ok", CodeFixture.check("cacheType"))
+
+  @Test fun codeWrittenAgainRunsAsLastWritten() = assertEquals("ok", CodeFixture.check("rewrittenCode"))
+
   // librawfixture.so: what Go's runtime does without the C library (WireGuard, gomobile). Before, its first write to the
   // thread block faulted (one read-only page stood for every thread's), and its own `svc` ended the process with SIGSYS.
   private fun raw(name: String) =
@@ -666,4 +1099,26 @@ class NativeLoaderTest {
 
   // gomobile points 1 and 2 at a pipe whose reader logs: the app hung once the pipe was full.
   @Test fun loggingGoesOnWithStderrSentToAPipe() = raw("output")
+
+  // libgofixture.so: the same two on x86_64, where Go's code is not rewritten. Before, Status crashed at its Go library's
+  // first call, and then hung once the pipe was full.
+  @Test fun goGetsAThreadSlotOfItsOwnOnX86() = assertEquals("ok", GoFixture.check("slot"))
+
+  @Test fun loggingGoesOnWithGosPipeOverStderrOnX86() = assertEquals("ok", GoFixture.check("output"))
+
+  // Before, an assertion or a FORTIFY check that ended the process said why into Go's pipe.
+  @Test fun lastWordsAreNotLeftInGosPipeOnX86() = assertEquals("ok", GoFixture.check("lastWords"))
+
+  // Reanimated imports Android's _Unwind_Resume. Before, it was a stub that returned, into code that is not there. Not
+  // on arm64 yet. The last exception is let go by the next on its thread.
+  @Test fun exceptionsPassThroughALibraryWithoutAnUnwinder() {
+    val seen = UnwindFixture.exceptions()
+    assertTrue(seen, seen == "arm64" || seen == "5050 300 0 1" || seen == "5050 300 0 0")
+  }
+
+  // The first exception is destroyed as the second one goes by, and has a third pass through the same function.
+  @Test fun anExceptionsDestructorMayHaveOneOfItsOwn() {
+    val seen = UnwindFixture.nested()
+    assertTrue(seen, seen == "arm64" || seen == "1000 7 0")
+  }
 }

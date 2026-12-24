@@ -739,7 +739,7 @@ The tab sends commands in the control channel's own words, and serve passes on o
 | Home button / click on the home screen | `home` / `resume` |
 | Rotate buttons | `rotate left\|right` |
 | Dark mode toggle | `appearance dark\|light` |
-| Device menu | `device phone\|foldable\|tablet\|desktop\|tv\|watch\|watch-small\|watch-large` (or a named device: `pixel-10-pro-fold`, `galaxy-...`; the page's menu has the generic ones) (also `rotary N`, `ambient on\|off`), a `--device-size` name or the app's own default size |
+| Device menu | `device phone\|foldable\|tablet\|desktop\|tv\|watch\|watch-small\|watch-large` (or a named device: `pixel-10-pro-fold`, `galaxy-...`; the page's menu has the generic ones) (also `rotary N`, `ambient on [burnin] [lowbit]\|off`), a `--device-size` name or the app's own default size |
 | Open URL field | `open URL` (a URL without spaces); it and a page's `open=` parameter also open links whose filter lacks `BROWSABLE` (Security, below) |
 | A page's saved sign-in (see below) | `autofill fill FIELDS`, `autofill`, `autofill off` |
 | A page's script tapping an element by its text | `tap-text TEXT` (answered `tapped X,Y` or `not found: TEXT`) |
@@ -902,7 +902,8 @@ all of these hold: the browser says it runs on a Mac (not one that says it is In
 (it knows the `loopback-network` permission, and the visitor has not refused it), no agent of a protocol in common has
 answered, and a session on the server has shown frames for 20 s (or at once, when the visitor picks "On this Mac" and no
 agent answers). It is the first card of the side panel, takes no focus and asks nothing: before the visitor presses
-something the page sends no request to the agent's port, so a visitor without apksim sees no browser prompt. "Continue
+something the page sends no request to the agent's port, so a visitor without apksim sees no browser prompt (a page at localhost, for
+which the browser never prompts, does ask it on load where this browser last ran on this Mac). "Continue
 on this Mac" asks the agent (the browser's prompt the first time); with none yet it waits, asking every 3 s for up to 15
 minutes once the browser allows it (never while its prompt is unanswered, which would bring the prompt back), and when
 the agent answers, the session moves there as the menu moves it, with its data unless "With its data" is unticked (the
@@ -973,7 +974,7 @@ an app writes itself (WAV, say) reaches it.
 
 - A mix of viewers' hearing the sound, the tab's microphone, the Mac's own camera (an app launch option `--camera fake` gives a session the test pattern, and a tab may
   send `camera pattern` or `camera off`; never `camera image`, which names a host file), `sysfs /sys/PATH VALUE` and `sysfs clear /sys/PATH` (a hardware state file under `/sys`: a plain path, a value of at most 128 characters), the soft keyboard (a hardware keyboard counts as connected, as in the Mac window), two-finger
-  gestures from the browser, file pickers (`pick`), multiple tabs sharing one session.
+  gestures from the browser, pickers that open a file (`pick`; a folder or a place to save a file is chosen in the app's own screen, on the instance's /sdcard), multiple tabs sharing one session.
 - A pool of more than one warm standby (one per apksim folder today, refilled ~2 s after each launch: a second
   session within that time launches cold).
 - Other video codecs (AV1) and sending only the changed region of a JPEG frame.

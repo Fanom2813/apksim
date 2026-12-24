@@ -20,9 +20,9 @@ import org.robolectric.shadows.ShadowLocationManager;
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
  * second while moving. Apps that use Play Services' FusedLocationProviderClient are not covered by default (no Play
  * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here for
- * {@code getLastLocation()}.
+ * {@code getLastLocation()}, {@code getCurrentLocation()} and {@code requestLocationUpdates()}.
  */
-final class LocationSim {
+public final class LocationSim {
   /** Apple Park, as the Simulator's default custom location; routes loop around it. */
   private static final double HOME_LAT = 37.3349;
   private static final double HOME_LNG = -122.0090;
@@ -74,6 +74,20 @@ final class LocationSim {
     observer = obs;
   }
 
+  private static volatile java.util.function.Consumer<Location> onFix;
+
+  /** Told of each fix, and null for `location none`: Health Services on a watch, else null. */
+  public static void onFix(java.util.function.Consumer<Location> listener) {
+    onFix = listener;
+  }
+
+  private static void observed(Location l) {
+    var obs = observer;
+    if (obs != null) obs.accept(l);
+    var fixes = onFix;
+    if (fixes != null) fixes.accept(l);
+  }
+
   /** location LAT LNG | location run|bike|drive | location gpx FILE | location none | location (current). */
   String run(String[] a) {
     String op = a.length > 1 ? a[1] : "";
@@ -86,8 +100,7 @@ final class LocationSim {
         route = null;
         fixed = null;
         for (String p : PROVIDERS) shadow.setProviderEnabled(p, false);
-        var obs = observer;
-        if (obs != null) obs.accept(null);
+        observed(null);
         return "ok";
       }
       case "run", "bike", "drive" -> {
@@ -105,11 +118,11 @@ final class LocationSim {
         return start(points);
       }
       case "gpx" -> {
-        if (a.length < 3) return "usage: location gpx FILE";
+        if (a.length < 3) return Answers.failed("usage: location gpx FILE");
         try {
           return start(readGpx(Path.of(a[2])));
         } catch (java.io.IOException | RuntimeException e) {
-          return "cannot read " + a[2] + ": " + e.getMessage();
+          return Answers.failed("cannot read " + a[2] + ": " + e.getMessage());
         }
       }
       default -> {
@@ -117,20 +130,21 @@ final class LocationSim {
         String[] parts = String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)).split("[,\\s]+");
         try {
           double[] point = {Double.parseDouble(parts[0]), Double.parseDouble(parts[1])};
+          if (!(Math.abs(point[0]) <= 90 && Math.abs(point[1]) <= 180)) return Answers.failed("error: location: a latitude is -90 to 90, a longitude -180 to 180");
           route = null;
           fixed = point;
           lastFix = SystemClock.uptimeMillis() - 1000;
           tick();
           return "ok";
         } catch (RuntimeException e) {
-          return "usage: location LAT LNG | run | bike | drive | gpx FILE | none";
+          return Answers.failed("usage: location LAT LNG | run | bike | drive | gpx FILE | none");
         }
       }
     }
   }
 
   private String start(List<double[]> points) {
-    if (points.size() < 2) return "a route needs at least two points";
+    if (points.size() < 2) return Answers.failed("a route needs at least two points");
     route = points;
     fixed = null;
     routeSeconds = Math.max(1, points.get(points.size() - 1)[2]);
@@ -148,8 +162,7 @@ final class LocationSim {
       copy.setProvider(p);
       shadow.simulateLocation(copy);
     }
-    var obs = observer;
-    if (obs != null) obs.accept(l);
+    observed(l);
   }
 
   private static Location fix(double lat, double lng) {

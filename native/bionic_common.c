@@ -1,19 +1,20 @@
-// What the two bionic shims (bionic.c on macOS, linux/bionic_linux.c) share: imports nothing implements, signals, and
-// the dynamic loader's calls.
+// What the two bionic shims (bionic.c on macOS, linux/bionic_linux.c) share: imports nothing implements and the dynamic
+// loader's calls (and bionic_signals.c, which common_lookup asks).
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <jni.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#ifdef __linux__
+#ifndef __APPLE__
 #include <sys/syscall.h>
 #endif
+#include <time.h>
+#include <unistd.h>
 
 #include "elfloader.h"
 #include "ndk_returns.h"
@@ -36,14 +37,13 @@ static int fail(int host_errno) {
   bionic_set_errno(host_errno);
   return -1;
 }
-static int result(int r) { return r < 0 ? fail(errno) : r; }
 
 // ---------------------------------------------------------------- missing imports
 // An import nobody provides gets a stub: calling it prints the function's name and returns what that function's failure
 // is (ndk_returns.h): NULL from one that returns a pointer, 0 as GL's and EGL's false, an error number from pthread_*,
 // else -1 with errno ENOSYS. One slot per name for the whole process; past the last slot each kind of failure has one
-// stub all further names share. A gl* stub is that only where Java has no real GLES context current on the thread:
-// where it has, it calls the real function (gles_target, jnigraphics.c).
+// stub all further names share. A gl* or egl* stub is that only where nothing answers the call: with a real GLES context
+// current on the thread, or for EGL a GLES library to load, it calls the real function (gles_target, jnigraphics.c).
 enum { STUBS = 1024, KINDS = 3 };
 static const char kinds[KINDS] = {'-', '0', 'E'};
 
@@ -71,7 +71,7 @@ static const Out outs[] = {
 
 enum { OUTS = sizeof outs / sizeof outs[0] };
 
-// out: its entries in outs. gl: a gl* function, or eglGetProcAddress ('e').
+// out: its entries in outs. gl: a gl* or egl* function ('g'), or eglGetProcAddress ('e').
 typedef struct { const char *name; char kind, gl; unsigned char out, out_end; _Atomic int calls; GlesCall real; } Stub;
 _Static_assert(OUTS < 256, "Stub's out");
 static Stub stubs[STUBS + KINDS];
@@ -92,9 +92,6 @@ _Static_assert(offsetof(Frame, fp) == (STUB_REGISTERS == 8 ? 224 : 208) && offse
 
 typedef struct { uint64_t result; void *call; } Hit;  // both in registers; call, if any, is the function to call for the result
 
-static int is_gl(const char *name) { return !strncmp(name, "gl", 2) && name[2] >= 'A' && name[2] <= 'Z'; }
-
-static void *gles_symbol(const char *name);
 Hit stub_hit(int i, Frame *f) {
   Stub *s = &stubs[i];
   if (s->gl == 'e') {
@@ -110,13 +107,18 @@ Hit stub_hit(int i, Frame *f) {
     }
   }
   int calls = atomic_fetch_add(&s->calls, 1);
+  // A GL call that only lacks its context: a device logs it too.
+  int no_context = s->gl && is_gl(s->name) && !gles_current() && nativegl_available();
   if (calls < 20) {
-    fprintf(stderr, "[apksim] native code called unsupported function: %s%s\n",
+    dprintf(bionic_log_fd(), no_context && gles_stand_in() ? "[apksim] native code called %s in a context of Java's EGL, which is a stand-in without --gles on%s\n"
+                    : no_context ? "[apksim] native code called %s with no GLES context current on its thread%s\n"
+                               : "[apksim] native code called unsupported function: %s%s\n",
             s->name ? s->name : "one of those past the first 1024 with no implementation (named as their library loaded)",
             calls == 19 ? " (further calls are not logged)" : "");
   }
   if (s->name) {
-    crash_note_called(s->name);  // for a crash's summary
+    if (!no_context) crash_note_called(s->name);  // for a crash's summary
+    if (s->gl && !nativegl_available()) crash_note_gles(nativegl_problem());
     for (const Out *out = &outs[s->out]; out < &outs[s->out_end]; out++) {
       int n = out->count > 0 ? (int)f->x[out->count - 1] : out->count < 0 ? (int)f->x[-out->count - 1] > 0 : 1;
       uint64_t to = out->arg < STUB_REGISTERS ? f->x[out->arg] : f->stack[out->arg - STUB_REGISTERS];
@@ -127,7 +129,7 @@ Hit stub_hit(int i, Frame *f) {
       egl_failed = 0;
       return (Hit){failed ? 0x3001 /* EGL_NOT_INITIALIZED */ : 0x3000 /* EGL_SUCCESS */, NULL};
     }
-    if (!strncmp(s->name, "egl", 3)) egl_failed = 1;
+    if (is_egl(s->name)) egl_failed = 1;
   }
   if (s->kind == 'E') return (Hit){A_ENOSYS, NULL};
   fail(ENOSYS);
@@ -189,7 +191,7 @@ static void *stub_for(const char *name) {
   char kind = ndk_failure(name);
   if (kind == 'D') return no_data;
   // Extensions and functions the NDK does not declare: GL and EGL functions fail with 0.
-  if (!kind) kind = is_gl(name) || (!strncmp(name, "egl", 3) && name[3] >= 'A' && name[3] <= 'Z') ? '0' : '-';
+  if (!kind) kind = is_gl(name) || is_egl(name) ? '0' : '-';
   for (int i = 0; i < stub_count; i++) {
     if (!strcmp(stubs[i].name, name)) return stub_table + STUB_SIZE * i;
   }
@@ -198,7 +200,7 @@ static void *stub_for(const char *name) {
     if (copy) {
       stubs[stub_count].name = copy;
       stubs[stub_count].kind = kind;
-      stubs[stub_count].gl = is_gl(name) ? 'g' : !strcmp(name, "eglGetProcAddress") ? 'e' : 0;
+      stubs[stub_count].gl = !strcmp(name, "eglGetProcAddress") ? 'e' : is_gl(name) || is_egl(name) ? 'g' : 0;
       int out = 0;
       while (out < OUTS && strcmp(outs[out].name, name)) out++;
       stubs[stub_count].out = stubs[stub_count].out_end = (unsigned char)out;
@@ -219,113 +221,27 @@ void *missing_stub(const char *name) {
   return p;
 }
 
-// A GL function for dlsym and eglGetProcAddress: its stub, once Java has loaded a real GLES that has it, else NULL (an
-// app that finds none takes another path); eglGetProcAddress itself likewise, for a loader that looks that up first.
+// A GL or EGL function for dlsym and eglGetProcAddress: its stub if the real GLES library has it, which this loads if
+// there is one for native code, else NULL (an app that finds none takes another path). Without native EGL its functions
+// are not there, but for eglGetProcAddress once Java has loaded a real GLES, for a loader that looks that up first.
 // NULL too past the last slot, whose stubs do not know which function they are.
-static void *gles_symbol(const char *name) {
-  if (!name || !(is_gl(name) ? gles_has(name) : !strcmp(name, "eglGetProcAddress") && gles_has(NULL))) return NULL;
+void *gles_symbol(const char *name) {
+  if (!name) return NULL;
+  int there = is_gl(name) || (is_egl(name) && nativegl_available()) ? gles_has(name)
+                                                                    : !strcmp(name, "eglGetProcAddress") && gles_has(NULL);
+  if (!there) {
+    // On a Mac without the library. The names were not imported, so nothing was said as the app's library loaded.
+    if ((is_gl(name) || is_egl(name)) && !nativegl_available() && nativegl_problem()[0]) {
+      static _Atomic int said;
+      if (!atomic_exchange(&said, 1)) {
+        dprintf(bionic_log_fd(), "[apksim] dlsym(\"%s\") fails: it is a function of OpenGL ES%s\n", name, nativegl_problem());
+      }
+      crash_note_gles(nativegl_problem());
+    }
+    return NULL;
+  }
   char *stub = missing_stub(name);
   return stub < stub_table + STUB_SIZE * STUBS ? stub : NULL;
-}
-
-// ---------------------------------------------------------------- signals
-// They belong to the JVM: registering handlers from a library would break it. What an app sets is only remembered, but
-// for Go's handler of a fault in its own code (rawsyscalls.c, raw_handler).
-// Bionic's sigset_t is 8 bytes (glibc's 128, macOS's 4).
-static _Atomic char handled[65];  // has a handler of the app's (or is ignored)
-static int s_sigaction(int s, const void *a, void *o) {
-  if (o) memset(o, 0, 32);
-  if (a && s > 0 && s <= 64) {
-    void *handler = *(void *const *)((const char *)a + 8);  // after the flags
-    handled[s] = handler != NULL;
-#ifdef __APPLE__
-    if (s == 7 || s == 11) raw_handler(s, handler, __builtin_return_address(0));
-#endif
-  }
-  return 0;
-}
-static void *s_signal(int s, void *h) {
-  if (s > 0 && s <= 64) handled[s] = h != NULL;
-  return NULL;
-}
-static int s_sigemptyset(uint64_t *m) { *m = 0; return 0; }
-static int s_sigfillset(uint64_t *m) { *m = ~0ULL; return 0; }
-static int s_sigaddset(uint64_t *m, int s) { *m |= 1ULL << (s - 1); return 0; }
-static int s_sigdelset(uint64_t *m, int s) { *m &= ~(1ULL << (s - 1)); return 0; }
-static int s_sigismember(const uint64_t *m, int s) { return (int)((*m >> (s - 1)) & 1); }
-static int s_sigprocmask(int h, const uint64_t *m, uint64_t *o) {
-  if (o) *o = 0;
-  return 0;
-}
-static int s_sigpending(uint64_t *m) { *m = 0; return 0; }
-
-// Linux's signal number as the host's; -1 for one macOS lacks (SIGSTKFLT, SIGPWR, the real-time ones).
-static int signal_a2d(int s) {
-#ifndef __APPLE__
-  return s;
-#else
-  switch (s) {
-    case 7: return SIGBUS;
-    case 10: return SIGUSR1;
-    case 12: return SIGUSR2;
-    case 16: case 30: return -1;
-    case 17: return SIGCHLD;
-    case 18: return SIGCONT;
-    case 19: return SIGSTOP;
-    case 20: return SIGTSTP;
-    case 23: return SIGURG;
-    case 29: return SIGIO;
-    case 31: return SIGSYS;
-    default: return s >= 0 && s < 32 ? s : -1;
-  }
-#endif
-}
-// A signal sent to this process that the app has a handler for would meet the default action here, which ends the
-// process for most: it is dropped. One that ends the process on purpose still does.
-static int dropped(int s) {
-  int fatal = s == 4 || s == 5 || s == 6 || s == 7 || s == 8 || s == 9 || s == 11 || s == 15;  // ILL TRAP ABRT BUS FPE KILL SEGV TERM
-  return s > 0 && s <= 64 && handled[s] && !fatal;
-}
-static int s_kill(int pid, int s) {
-  if (s < 0 || s > 64) return fail(EINVAL);
-  if (pid == getpid() && dropped(s)) return 0;
-  int h = signal_a2d(s);
-  return h < 0 ? fail(EINVAL) : result(kill(pid, h));
-}
-static int s_raise(int s) {
-  if (s < 0 || s > 64) return fail(EINVAL);
-  if (dropped(s)) return 0;
-  int h = signal_a2d(s);
-  return h < 0 ? fail(EINVAL) : result(raise(h));
-}
-static int s_pthread_kill(pthread_t t, int s) {
-  if (s < 0 || s > 64) return EINVAL;  // 22 on both
-  if (dropped(s)) return 0;
-  int h = signal_a2d(s);
-  return h < 0 ? EINVAL : bionic_errno_to_android(pthread_kill(t, h));
-}
-// macOS has no tgkill, and no thread for a Linux tid: nothing is sent there.
-static int s_tgkill(int tgid, int tid, int s) {
-  if (s < 0 || s > 64) return fail(EINVAL);
-#ifdef __linux__
-  if (tgid != getpid() || !dropped(s)) return result((int)syscall(SYS_tgkill, tgid, tid, s));
-#endif
-  return 0;
-}
-static const char *const signal_names[65] = {
-    [1] = "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
-    "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"};
-static const char *const signal_texts[65] = {
-    [1] = "Hangup", "Interrupt", "Quit", "Illegal instruction", "Trap", "Aborted", "Bus error", "Floating point exception",
-    "Killed", "User signal 1", "Segmentation fault", "User signal 2", "Broken pipe", "Alarm clock", "Terminated", "Stack fault",
-    "Child exited", "Continue", "Stopped (signal)", "Stopped", "Stopped (tty input)", "Stopped (tty output)",
-    "Urgent I/O condition", "CPU time limit exceeded", "File size limit exceeded", "Virtual timer expired",
-    "Profiling timer expired", "Window size changed", "I/O possible", "Power failure", "Bad system call"};
-static char *s_strsignal(int s) {
-  static __thread char text[32];
-  if (s > 0 && s < 32) return (char *)signal_texts[s];
-  snprintf(text, sizeof text, s >= 32 && s <= 64 ? "Real-time signal %d" : "Unknown signal %d", s >= 32 && s <= 64 ? s - 32 : s);
-  return text;
 }
 
 // ---------------------------------------------------------------- dynamic loader, for libraries that look things up
@@ -349,34 +265,46 @@ static void *s_dlopen(const char *name, int flags) {
   // From a library of a class loader the app made (a plugin's): the file it names, or its neighbour, before the app's.
   Module *caller = elf_module_for(__builtin_return_address(0));
   if (caller && caller->space && elf_system_lib(base) != ELF_SYSTEM) {
+    if (base == name) {
+      if ((m = elf_loaded_in(caller->space, base))) return m;
+    } else if ((m = elf_loaded_file(caller->space, name))) {
+      return m;
+    }
     char own[1200], why[400] = "";
     if (base != name) strlcpy(own, name, sizeof own);
     else snprintf(own, sizeof own, "%s/%s", caller->dir, base);
     if (!access(own, F_OK)) {
+      if (flags & A_RTLD_NOLOAD) return DL_FAIL("dlopen failed: library \"%s\" wasn't loaded and RTLD_NOLOAD prevented it", name);
       if ((m = elf_load_for(caller->space, own, why, sizeof why))) return m;
       return DL_FAIL("dlopen failed: %s", why);
     }
   }
-  if ((m = elf_loaded(base))) return m;
+  if (base == name) {
+    if ((m = elf_loaded(base))) return m;
+  } else {
+    if ((m = elf_loaded_file(0, name))) return m;
+    if (access(name, F_OK) == 0) {
+      if (flags & A_RTLD_NOLOAD) return DL_FAIL("dlopen failed: library \"%s\" wasn't loaded and RTLD_NOLOAD prevented it", name);
+      char err[400] = "";
+      if ((m = elf_load(name, err, sizeof err))) return m;
+      return DL_FAIL("dlopen failed: %s", err);
+    }
+  }
   // A system library, by name or from where a device keeps them. One apksim has nothing of is not there: an app that
   // asks for libvulkan.so or libaaudio.so this way takes another path when it gets NULL (Oboe: OpenSL ES), where a
   // handle without one working function left it calling NULL.
   int system = elf_system_lib(base);
-  char path[1200], err[400] = "";
+  char path[1200], err[2000] = "";
   snprintf(path, sizeof path, "%s/%s", elf_search_dir(), base);
   int packaged = !access(path, F_OK);  // in the APK, whose own copy goes ahead of a system library, as on a device
+  if (base != name && packaged && (m = elf_loaded_file(0, path))) return m;
   if (system && !packaged && (base == name || !strncmp(name, "/system/", 8) || !strncmp(name, "/apex/", 6))) {
     if (system == ELF_SYSTEM) return &system_library;
     static _Atomic int said;
-    if (atomic_fetch_add(&said, 1) < 20) fprintf(stderr, "[apksim] dlopen(\"%s\") fails: apksim has no implementation of it\n", name);
+    if (atomic_fetch_add(&said, 1) < 20) dprintf(bionic_log_fd(), "[apksim] dlopen(\"%s\") fails: apksim has no implementation of it\n", name);
     return DL_FAIL("dlopen failed: library \"%s\" not found", name);
   }
   if (flags & A_RTLD_NOLOAD) return DL_FAIL("dlopen failed: library \"%s\" wasn't loaded and RTLD_NOLOAD prevented it", name);
-  if (base != name) {
-    if ((m = elf_load(name, err, sizeof err))) return m;
-    // Not at that path (an app may build it from a device's folders): the APK's own library of that name.
-    if (access(name, F_OK) == 0) return DL_FAIL("dlopen failed: %s", err);
-  }
   if (!packaged) return DL_FAIL("dlopen failed: library \"%s\" not found", name);
   if ((m = elf_load(path, err, sizeof err))) return m;
   return DL_FAIL("dlopen failed: %s", err);
@@ -384,6 +312,9 @@ static void *s_dlopen(const char *name, int flags) {
 
 static void *symbol(void *handle, const char *name, const void *caller) {
   void *p = NULL;
+#if defined(__linux__) && defined(__x86_64__)
+  if (bionic_is_go_asking(name, caller)) return DL_FAIL("undefined symbol: %s", name);
+#endif
   if (handle == A_RTLD_NEXT) {
     // Only what comes after the caller's library (elf_find_next), never its own definition (issue 875).
     p = elf_find_next(caller, name);
@@ -392,7 +323,7 @@ static void *symbol(void *handle, const char *name, const void *caller) {
     p = bionic_lookup(name);
     if (!p) p = elf_find_visible(elf_module_for(caller), name);
   } else {
-    if (handle && handle != &all_libraries) p = elf_find(handle, name);
+    if (handle && handle != &all_libraries) p = elf_find_in_group(handle, name);
     if (!p) p = elf_find_visible(elf_module_for(caller), name);
   }
   if (!p) p = bionic_lookup(name);
@@ -434,20 +365,173 @@ static int s_log_is_loggable(int priority, const char *tag, int otherwise) {
 }
 static int s_log_is_loggable_len(int priority, const char *tag, size_t n, int otherwise) { return s_log_is_loggable(priority, tag, otherwise); }
 
+// ---------------------------------------------------------------- the environment
+// What init gives every app process, which native code reads with no fallback (Skia's Android font manager opens
+// getenv("ANDROID_ROOT") + "/fonts/" + each file of fonts.xml; DevicePaths maps /system/fonts). The rest is the host's.
+static char *s_getenv(const char *name) {
+  if (name && !strncmp(name, "ANDROID_", 8)) {
+    if (!strcmp(name, "ANDROID_ROOT")) return "/system";
+    if (!strcmp(name, "ANDROID_DATA")) return "/data";
+    if (!strcmp(name, "ANDROID_STORAGE")) return "/storage";
+  }
+  return getenv(name);
+}
+
+// ---------------------------------------------------------------- the log
+// A line native code logs (liblog, syslog, an abort's last words) goes to stderr at once, as "L/tag: message", and is
+// kept for logcat with its time and thread: dev.apksim.AdbLog takes the lines (ElfLoader.nativeTakeLog) before it reads
+// or adds one of its own. Kept from the first library on, as a tool reads what the app logged before it looked (Flutter's
+// looks for its engine's "The Dart VM service is listening on"); the oldest go when nobody takes them. Nothing here
+// calls into the VM: a library logs from threads it does not know, and while it holds what Java code may wait for.
+typedef struct LogLine {
+  struct LogLine *next;
+  size_t size;  // of what follows, in memory and in nativeTakeLog's answer
+  struct __attribute__((packed)) { int32_t size, priority; int64_t thread, nanos; int32_t tag, message; } head;
+  char text[];  // the tag, the message
+} LogLine;
+enum { LOG_KEPT = 256 * 1024, LOG_PAYLOAD = 4068 };  // liblog's LOGGER_ENTRY_MAX_PAYLOAD: a longer message is cut
+static LogLine *log_first, **log_end = &log_first;
+static size_t log_size;
+static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t log_came = PTHREAD_COND_INITIALIZER;
+
+static int64_t log_thread(void) {
+#ifdef __APPLE__
+  return bionic_gettid();
+#else
+  return syscall(SYS_gettid);
+#endif
+}
+
+int bionic_log(int priority, const char *tag, const char *message) {
+  int saved = errno;
+  if (!tag) tag = "";
+  if (!message) message = "";
+  FILE *out = stderr;
+#if defined(__linux__) && defined(__x86_64__)
+  FILE *kept = atomic_load(&bionic_log_output);
+  if (kept) out = kept;
+#endif
+  fprintf(out, "%c/%s: %s\n", priority >= 0 && priority < 8 ? "??VDIWEF"[priority] : '?', tag, message);
+  size_t t = strnlen(tag, LOG_PAYLOAD - 3), n = strnlen(message, LOG_PAYLOAD - 3 - t);
+  LogLine *l = malloc(sizeof *l + t + n);
+  if (l) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    l->next = NULL;
+    l->size = sizeof l->head + t + n;
+    l->head.size = (int32_t)l->size;
+    l->head.priority = priority;
+    l->head.thread = log_thread();
+    l->head.nanos = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+    l->head.tag = (int32_t)t;
+    l->head.message = (int32_t)n;
+    memcpy(l->text, tag, t);
+    memcpy(l->text + t, message, n);
+    pthread_mutex_lock(&log_lock);
+    *log_end = l;
+    log_end = &l->next;
+    log_size += l->size;
+    while (log_size > LOG_KEPT) {
+      LogLine *old = log_first;
+      log_first = old->next;
+      log_size -= old->size;
+      free(old);
+    }
+    pthread_cond_signal(&log_came);
+    pthread_mutex_unlock(&log_lock);
+  }
+  errno = saved;
+  return 1;
+}
+
+// Every line kept, each as `head` and its text in this machine's byte order, or NULL. They are no longer kept.
+JNIEXPORT jbyteArray JNICALL Java_dev_apksim_ElfLoader_nativeTakeLog(JNIEnv *env, jclass c) {
+  (void)c;
+  pthread_mutex_lock(&log_lock);
+  LogLine *l = log_first;
+  size_t size = log_size;
+  log_first = NULL;
+  log_end = &log_first;
+  log_size = 0;
+  pthread_mutex_unlock(&log_lock);
+  if (!l) return NULL;
+  jbyteArray out = (*env)->NewByteArray(env, (jsize)size);
+  jsize at = 0;
+  while (l) {
+    LogLine *next = l->next;
+    if (out) {
+      (*env)->SetByteArrayRegion(env, out, at, sizeof l->head, (const jbyte *)&l->head);
+      (*env)->SetByteArrayRegion(env, out, at + (jsize)sizeof l->head, (jsize)(l->size - sizeof l->head), (const jbyte *)l->text);
+    }
+    at += (jsize)l->size;
+    free(l);
+    l = next;
+  }
+  return out;
+}
+
+// Returns once a line is kept: AdbLog's thread waits here, so that a `logcat` that follows the log gets it at once.
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeAwaitLog(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  pthread_mutex_lock(&log_lock);
+  while (!log_first) pthread_cond_wait(&log_came, &log_lock);
+  pthread_mutex_unlock(&log_lock);
+}
+
+// ---------------------------------------------------------------- the end of a thread
+// pthread_cleanup_push and pop are calls in bionic's <pthread.h> (glibc's and macOS's are code of their own, whose handlers
+// their pthread_exit runs). Android cannot cancel a thread, so a handler runs when pop says so, or when its thread ends by
+// pthread_exit with it still pushed.
+typedef struct Cleanup {  // __pthread_cleanup_t, in the caller's frame
+  struct Cleanup *previous;
+  void (*routine)(void *);
+  void *arg;
+} Cleanup;
+static __thread Cleanup *cleanups;
+
+static void s_cleanup_push(Cleanup *c, void (*routine)(void *), void *arg) {
+  *c = (Cleanup){cleanups, routine, arg};
+  cleanups = c;
+}
+static void s_cleanup_pop(Cleanup *c, int execute) {
+  cleanups = c->previous;
+  if (execute) c->routine(c->arg);
+}
+void bionic_pthread_exit(void *value) {
+  while (cleanups) {
+    Cleanup *c = cleanups;
+    cleanups = c->previous;
+    c->routine(c->arg);
+  }
+  pthread_exit(value);  // glibc's unwinds the stack, but libgcc finds no frames for a library of the app's and stops there
+}
+
+// The number of another thread, as gettid gives it there; -1 when there is none.
+static int s_pthread_gettid_np(pthread_t t) {
+  if (!t) return -1;
+#ifdef __APPLE__
+  return (int)bionic_gettid_of(t);
+#else
+  if (pthread_equal(t, pthread_self())) return (int)syscall(SYS_gettid);
+  // The kernel's clock of a thread has its number in it: ~number << 3, and the kind of clock.
+  clockid_t clock;
+  return pthread_getcpuclockid(t, &clock) ? -1 : (int)~(clock >> 3);
+#endif
+}
+
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 void *common_lookup(const char *name) {
+  void *signals = signals_lookup(name);
+  if (signals) return signals;
   static const Entry table[] = {
       E("dlopen", s_dlopen), E("dlsym", s_dlsym), E("dlvsym", s_dlvsym), E("dlclose", s_dlclose), E("dlerror", s_dlerror),
-      E("sigaction", s_sigaction), E("sigaction64", s_sigaction), E("signal", s_signal), E("bsd_signal", s_signal),
-      E("sigemptyset", s_sigemptyset), E("sigemptyset64", s_sigemptyset), E("sigfillset", s_sigfillset), E("sigfillset64", s_sigfillset),
-      E("sigaddset", s_sigaddset), E("sigaddset64", s_sigaddset), E("sigdelset", s_sigdelset), E("sigdelset64", s_sigdelset),
-      E("sigismember", s_sigismember), E("sigismember64", s_sigismember), E("sigpending", s_sigpending),
-      E("sigprocmask", s_sigprocmask), E("sigprocmask64", s_sigprocmask), E("pthread_sigmask", s_sigprocmask), E("pthread_sigmask64", s_sigprocmask),
-      E("kill", s_kill), E("raise", s_raise), E("pthread_kill", s_pthread_kill), E("tgkill", s_tgkill), E("strsignal", s_strsignal),
-      E("sys_siglist", signal_texts), E("sys_signame", signal_names),
       E("__android_log_is_loggable", s_log_is_loggable), E("__android_log_is_loggable_len", s_log_is_loggable_len),
       E("__android_log_set_minimum_priority", s_log_set_minimum), E("__android_log_get_minimum_priority", s_log_get_minimum),
+      E("getenv", s_getenv), E("__pthread_cleanup_push", s_cleanup_push), E("__pthread_cleanup_pop", s_cleanup_pop),
+      E("pthread_exit", bionic_pthread_exit), E("pthread_gettid_np", s_pthread_gettid_np),
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(table[i].name, name)) return table[i].fn;
