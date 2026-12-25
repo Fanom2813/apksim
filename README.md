@@ -34,9 +34,23 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 | Apps made with nsh and MyGo | nsh's starter app and MyGo's native one work: taps, and typing in MyGo's. MyGo's web app shows its page, but the page cannot reach its Go code, as apksim's WebView has no document-start scripts |
 | Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
 
-It needs macOS 14.4 or later, and only macOS 15 was tried. To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
-`Desktop`: apps are kept from reading those folders, and apksim itself could not start there. Flutter and other OpenGL apps
-also need the Android SDK's emulator installed, or `./apksim gles install`.
+### Build it on your Intel Mac
+
+There is no download for Intel Macs: you build it from this source, with one script. It needs macOS 14.4 or later (only
+macOS 15 was tried), about 2 GB of disk space and Apple's command-line tools (`xcode-select --install`).
+
+```bash
+cd ~
+git clone https://github.com/Fanom2813/apksim.git
+cd apksim
+scripts/setup.sh
+./apksim /path/to/your-app.apk
+```
+
+- `setup.sh` fetches the rest, Java included, and builds everything. You do not need Android Studio or the Android SDK.
+- Keep the folder outside `Documents` and `Desktop`: apps are kept from reading those folders, and apksim itself could not start there.
+- Flutter and other OpenGL apps also need the Android SDK's emulator installed, or `./apksim gles install`.
+- To update: `git pull`, then `scripts/setup.sh` again.
 
 On a Mac with two graphics chips, apksim uses Intel's, which gave steadier frames here. `APKSIM_GPU=discrete ./apksim APP.apk`
 uses the other one, which can be faster for a heavy 3D app.
