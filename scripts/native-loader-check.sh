@@ -66,7 +66,7 @@ echo "== ANGLE's shaders kept between launches"
 echo "== stack overflow"
 "$ROOT/scripts/native-overflow-check.sh" "$APP" "$TEST" || fail=1
 python3 - "$OUT" "$GLES" <<'EOF' || fail=1
-import glob, sys
+import glob, os, sys
 import xml.etree.ElementTree as ET
 cases = [c for f in glob.glob(sys.argv[1] + "/*.xml") for c in ET.parse(f).iter("testcase")]
 name = lambda c: c.get("classname").split(".")[-1] + "." + c.get("name")
@@ -75,6 +75,9 @@ never = {name(c) for c in cases} - ran - {
     "NativeLoaderTest.nativeStackOverflowIsReported",  # native-overflow-check.sh's
     "NativeLoaderTest.aLibrarysUninitialisedDataIsZeroAfterMadvise",  # Linux only: macOS zeroes no memory for MADV_DONTNEED
 }
+if os.uname().machine == "x86_64":  # 4 KB pages: nothing to refuse or to move
+    never -= {"NativeLoaderTest." + n for n in ("aCppExceptionIsCaughtWithItsPersonalitySlotMoved", "dataMovedOutOfReachIsALinkErrorEveryTime",
+        "writableDataSharingAPageWithCodeIsRefusedByDefault", "writableDataSharingAPageWithCodeLoadsAndRuns")}
 if not sys.argv[2]:
     never = {n for n in never if not n.startswith("NativeEglTest.")}
 assert len(ran) >= 40 and not never, f"{len(ran)} tests ran; skipped in every run: {sorted(never)}"
