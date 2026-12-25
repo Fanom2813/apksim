@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static Module *load(const char *dir, const char *name) {
   char path[1200], err[1024] = {0};
@@ -64,6 +65,10 @@ int main(int argc, char **argv) {
   int failed = m ? run(m, fixture) : 1;
   m = load(argv[1], "libmodern.so");
   failed += m ? run(m, modern) : 1;
+  static const Check go[] = {{"GoAdd", 42}, {"GoRoutines", 4950}, {"GoNil", 3}, {"GoNilOften", 2000}, {"GoSignals", 1}, {NULL, 0}};
+  char path[1200];
+  snprintf(path, sizeof path, "%s/libgofixture.so", argv[1]);
+  if (!access(path, R_OK)) failed += (m = load(argv[1], "libgofixture.so")) ? run(m, go) : 1;
   m = load(argv[1], "libunwindfixture.so");  // as NativeLoaderTest expects of it
   failed += m ? unwinds(m, "exceptions", "5050 300 0 1", "5050 300 0 0") + unwinds(m, "nested", "1000 7 0", "1000 7 0") : 1;
   return failed;

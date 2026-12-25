@@ -32,6 +32,9 @@
 typedef void *EGLDisplay, *EGLConfig, *EGLSurface, *EGLContext;
 typedef unsigned EGLBoolean;
 typedef int EGLint;
+#if defined(__APPLE__) && defined(__x86_64__)
+#define INTEL_MAC
+#endif
 enum {
   EGL_FALSE = 0, EGL_TRUE = 1, EGL_PBUFFER_BIT = 1, EGL_WINDOW_BIT = 4, EGL_DONT_CARE = -1, EGL_SUCCESS = 0x3000, EGL_NOT_INITIALIZED = 0x3001, EGL_BAD_ALLOC = 0x3003,
   EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D, EGL_ALPHA_SIZE = 0x3021, EGL_RED_SIZE = 0x3024,
@@ -222,6 +225,13 @@ static struct {
   void (*glBindBuffer)(unsigned, unsigned);
   void (*glPixelStorei)(unsigned, int);
   void (*glReadPixels)(int, int, int, int, unsigned, unsigned, void *);
+#ifdef INTEL_MAC
+  void (*glGenBuffers)(int, unsigned *);
+  void (*glDeleteBuffers)(int, const unsigned *);
+  void (*glBufferData)(unsigned, intptr_t, const void *, unsigned);
+  void *(*glMapBufferRange)(unsigned, intptr_t, intptr_t, unsigned);
+  unsigned char (*glUnmapBuffer)(unsigned);
+#endif
 } real;
 
 // dyld's message names every path it tried: the reason for the first, which is the file asked for.
@@ -287,6 +297,9 @@ static void load_library(void) {
     EGL(GetCurrentSurface); EGL(GetCurrentContext); EGL(SwapBuffers); EGL(GetError); EGL(GetProcAddress);
     EGL(CreateContext); EGL(CopyBuffers); EGL(BindTexImage); EGL(ReleaseTexImage);
     GL(glGetString); GL(glGetIntegerv); GL(glBindFramebuffer); GL(glBindBuffer); GL(glPixelStorei); GL(glReadPixels);
+#ifdef INTEL_MAC
+    GL(glGenBuffers); GL(glDeleteBuffers); GL(glBufferData); GL(glMapBufferRange); GL(glUnmapBuffer);
+#endif
     void **all = (void **)&real;
     for (size_t i = 1; i < sizeof real / sizeof(void *); i++) {  // all but the first, which is an extension or EGL 1.5's
       if (!all[i]) strlcpy(why, "it lacks functions this needs", sizeof why);
@@ -1110,6 +1123,34 @@ static EGLSurface e_get_current_surface(EGLint which) {
 // Asks for no library: code calls it to see whether it may use GL at all.
 static EGLContext e_get_current_context(void) { return gles_current() && nativegl_load() ? real.GetCurrentContext() : NULL; }
 
+#ifdef INTEL_MAC
+// The frame by way of a buffer of OpenGL's, or 0. An Intel Mac's GPUs keep a texture in tiles, which glReadPixels into
+// memory has the driver undo on the CPU, a pixel at a time; into a buffer the GPU does it. The buffer is
+// made anew for each frame: one that was kept would be a name in a context that the app may have ended meanwhile.
+static int read_by_buffer(WinSurface *ws, unsigned format, uint32_t opaque) {
+  enum { STREAM_READ = 0x88E1, MAP_READ_BIT = 1 };
+  size_t size = (size_t)ws->w * ws->h * 4;
+  unsigned buffer = 0;
+  real.glGenBuffers(1, &buffer);
+  if (!buffer) return 0;
+  real.glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+  real.glBufferData(GL_PIXEL_PACK_BUFFER, (intptr_t)size, NULL, STREAM_READ);
+  real.glReadPixels(0, 0, ws->w, ws->h, format, GL_UNSIGNED_BYTE, NULL);
+  const uint32_t *from = real.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (intptr_t)size, MAP_READ_BIT);
+  if (from) {
+    for (int y = 0; y < ws->h; y++) {
+      uint32_t *to = (uint32_t *)ws->pixels + (size_t)ws->w * (ws->h - 1 - y);
+      for (int x = 0; x < ws->w; x++) to[x] = from[x] | opaque;
+      from += ws->w;
+    }
+    real.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+  }
+  real.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  real.glDeleteBuffers(1, &buffer);
+  return from != NULL;
+}
+#endif
+
 // Reads the pbuffer into ws->pixels, top row first, in a Bitmap's byte order, leaving the context's state as it was.
 static int read_frame(JNIEnv *env, WinSurface *ws) {
   size_t stride = (size_t)ws->w * 4;
@@ -1149,8 +1190,13 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, 0);
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
   }
-  int as_bgra = swap && ws->bgra_read;
-  real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
+  int as_bgra = swap && ws->bgra_read, upright = 0;
+  // An opaque view shows the pixels whatever alpha the app left in them.
+  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
+#ifdef INTEL_MAC
+  upright = ws->es3 && read_by_buffer(ws, as_bgra ? GL_BGRA_EXT : GL_RGBA, opaque);
+#endif
+  if (!upright) real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
   if (ws->es3) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, skip_pixels);
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
@@ -1160,9 +1206,8 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   if (alignment > 4) real.glPixelStorei(GL_PACK_ALIGNMENT, alignment);
   if (framebuffer) real.glBindFramebuffer(ws->es3 ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER, (unsigned)framebuffer);
   gles_unlock();
-  // OpenGL's first row is the bottom one. An opaque view shows the pixels whatever alpha the app left in them.
-  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
-  for (int y = 0; y < (ws->h + 1) / 2; y++) {
+  // OpenGL's first row is the bottom one.
+  for (int y = 0; !upright && y < (ws->h + 1) / 2; y++) {
     uint32_t *top = (uint32_t *)(ws->pixels + stride * y), *bottom = (uint32_t *)(ws->pixels + stride * (ws->h - 1 - y));
     for (int x = 0; x < ws->w; x++) {
       uint32_t from_top = top[x] | opaque;

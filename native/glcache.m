@@ -449,11 +449,20 @@ static NSString *environment(void *symbol) {
   return [NSString stringWithFormat:@"%02x%02x%02x%02x%02x%02x%02x%02x", d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]];
 }
 
+// The device ANGLE takes: the system's own choice, or the one ANGLE_PREFERRED_DEVICE is part of the name of ("intel"
+// on a Mac with two GPUs). Each vendor's is a class of its own, and the one hooked has to be ANGLE's.
+static id<MTLDevice> angles_device(void) {
+  const char *wanted = getenv("ANGLE_PREFERRED_DEVICE");
+  if (wanted && *wanted)
+    for (id<MTLDevice> d in MTLCopyAllDevices()) if (strcasestr(d.name.UTF8String, wanted)) return d;
+  return MTLCreateSystemDefaultDevice();
+}
+
 // Starts keeping the shaders ANGLE (the library [symbol] is in) compiles in the folder [root], as the app [name]'s. Before
 // the first display of ANGLE's: its own shaders are compiled with that.
 void glcache_start(const char *root, const char *name, void *symbol) {
   @autoreleasepool {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLDevice> device = angles_device();
     NSString *env = device ? environment(symbol) : nil;
     Class library = objc_getClass("_MTLLibrary");
     Dl_info info;

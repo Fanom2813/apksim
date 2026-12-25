@@ -963,8 +963,12 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
 - `x86_lookup` (`bionic_x86.c`) has what only x86_64 libraries import: `__tls_get_addr` (thread-locals of a library built for Android 10 or later;
   older targets emulate them) and Linux's `bionic_unwind_resume` ("C++ exceptions through a library without an unwinder").
 - A `syscall` instruction in an Android library is answered in a SIGSYS handler (`on_sys`): macOS knows no call by Linux's numbers.
-- Go libraries: their `%fs` reads become `%gs` reads as each first runs (`on_go_fault`), where macOS has a pthread key's value. Not done: Go's own handler
-  of a nil pointer, which ends the app.
+- Go libraries: their `%fs` reads become `%gs` reads as each first runs (`on_go_fault`), where macOS has a pthread key's value.
+  Any other fault in Go's code goes to Go's own handler (`go_takes`), which makes a nil pointer a panic to recover from. Checked with a real Go library
+  (`scripts/intel-native/gofixture.go`, built where there is a `go`).
+- A native window's frame is read back through an OpenGL buffer (`read_by_buffer`): `glReadPixels` into memory has the driver undo the texture's tiles
+  on the CPU. Flutter's animation page, three interleaved runs each, on a 2018 MacBook Pro: 78 to 98 fps on its Radeon, 87 to 94 on its Intel GPU
+  (`ANGLE_PREFERRED_DEVICE=intel`). The rest of a frame is the wait for the GPU. Not done: the same for Java's `EglWindow`.
 - A page is 4 KB (`A_PAGE`), 16 KB on Apple Silicon.
 - `setjmp` is `_setjmp`: Android's x86_64 `jmp_buf` is 88 bytes and macOS's `setjmp` writes 92. `x86_host_symbol` asks for `opendir$INODE64` before
   `opendir`, as programs do: the plain names are Mac OS X 10.4's, with other structs (`Libc.java` does the same).

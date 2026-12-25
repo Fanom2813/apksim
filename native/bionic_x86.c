@@ -42,15 +42,20 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jc
 // registers as they were and the next instruction to go on with: so the call is answered there, about 5 us each. On
 // Apple Silicon, whose kernel would take the number for one of its own, rawsyscalls.c rewrites the instructions instead.
 static struct sigaction before_sys;
+static __thread Module *sys_caller;  // whose call is being answered
 static void on_sys(int sig, siginfo_t *info, void *context) {
   int kept = errno;
   _STRUCT_X86_THREAD_STATE64 *r = &((ucontext_t *)context)->uc_mcontext->__ss;
-  if (!elf_module_for((void *)(r->__rip - 2))) {  // not an Android library's: as without this
+  Module *m = elf_module_for((void *)(r->__rip - 2));
+  if (!m) {  // not an Android library's: as without this
     sigaction(SIGSYS, &before_sys, NULL);
     raise(SIGSYS);
     return;
   }
+  Module *outer = sys_caller;
+  sys_caller = m;
   r->__rax = (uint64_t)linux_syscall((long)r->__rax, (long)r->__rdi, (long)r->__rsi, (long)r->__rdx, (long)r->__r10, (long)r->__r8, (long)r->__r9);
+  sys_caller = outer;
   r->__rflags &= ~1ull;  // macOS's sign of a failure
   errno = kept;
 }
@@ -100,8 +105,14 @@ void jt_alt_install(void) {
   if (sigaltstack(&ss, NULL) || pthread_setspecific(alt_key, p)) alt_free(p);
 }
 
-// Go's own fault handling is not done on Intel ("Go's runtime" below), so there is no handler to forward to.
-void raw_handler(int sig, void *handler, const void *caller) {}
+// A handler for SIGSEGV or SIGBUS, which on_go_fault below calls for a fault in the Go library that sets it.
+// caller: the code that asks; in apksim's own library for a system call.
+void raw_handler(int sig, void *handler, const void *caller) {
+  Module *m = elf_module_for(caller);
+  if (!m) m = sys_caller;
+  if (!m || !elf_find(m, "x_cgo_inittls")) return;
+  atomic_store(sig == 7 ? &m->on_bus : &m->on_segv, (uintptr_t)handler > 1 ? handler : NULL);  // not SIG_DFL or SIG_IGN
+}
 
 // arm64's number of each system call that both kernels have, by x86_64's. From the NDK's asm/unistd_64.h of the two.
 static const short arm64_number[] = {
@@ -178,7 +189,8 @@ long linux_syscall(long n, long a, long b, long c, long d, long e, long f) {
 // Android 10's mark is missing, linux/bionic_linux.c "Go's runtime"), and its %fs reads become %gs reads: the word it finds
 // is that key's. That is one byte of an instruction. Bytes that look like one are in other instructions too, so each is
 // changed when it first runs: with FS at zero it faults, at an address below 4 GB, where nothing is ever mapped.
-// Not done: a fault in Go's own code (a nil pointer) is not given to Go's handler, as rawsyscalls.c does for arm64: it ends the app.
+// Any other fault in Go's code, a nil pointer above all, goes to Go's own handler, which makes it a panic that code recovers
+// from (rawsyscalls.c "faults in such a library" is arm64's): with x86_64 Linux's siginfo and context, on Go's signal stack.
 enum { GO_KEYS = 4, GO_BLOCK = 768 * 8 };  // macOS has 768 keys, an app's from 256 on; Go looks through the first 384 words
 static pthread_key_t go_keys[GO_KEYS];
 static _Atomic int go_keys_left;
@@ -198,10 +210,62 @@ static int reads_fs(const uint8_t *p) {
   return p[2] == 0x8b || p[2] == 0x89 || p[2] == 0x3b || p[2] == 0x39 || p[2] == 0xc7;
 }
 
+typedef struct { int signo, error, code, pad; void *addr; uint64_t rest[13]; } ASiginfo;
+typedef struct {
+  uint64_t flags, link;
+  struct { void *sp; int flags; size_t size; } stack;
+  uint64_t r8, r9, r10, r11, r12, r13, r14, r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags;
+  uint64_t segments, error, trap, old_mask, address;  // segments: cs, gs, fs and ss, 16 bits each
+  void *fp;  // the floating-point state: none
+  uint64_t reserved[8], mask;
+} AContext;
+_Static_assert(sizeof(ASiginfo) == 128 && offsetof(AContext, r8) == 40 && offsetof(AContext, address) == 216 && offsetof(AContext, mask) == 296,
+               "the kernel's layout");
+
+__attribute__((noinline)) static void call_on(void *sp, void *handler, long sig, void *info, void *context) {
+  register void *fn __asm__("r12") = handler;
+  __asm__ volatile("movq %%rsp, %%rbx\n\tmovq %[sp], %%rsp\n\tcallq *%%r12\n\tmovq %%rbx, %%rsp\n"
+                   : "+D"(sig), "+S"(info), "+d"(context), "+r"(fn) : [sp] "a"(sp)
+                   : "rbx", "rcx", "r8", "r9", "r10", "r11", "r13", "r14", "r15", "memory", "cc", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4",
+                     "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+}
+
+#define GO_REGISTERS(X) X(r8) X(r9) X(r10) X(r11) X(r12) X(r13) X(r14) X(r15) X(rdi) X(rsi) X(rbp) X(rbx) X(rdx) X(rax) X(rcx) X(rsp) X(rip) X(rflags)
+
+// Whether Go's handler has taken the fault, and the registers are as it left them.
+static int go_takes(Module *m, int bus, siginfo_t *info, ucontext_t *context) {
+  void *handler = atomic_load(bus ? &m->on_bus : &m->on_segv);
+  size_t size = 0;
+  char *stack = handler ? bionic_alt_stack(&size) : NULL;
+  if (!stack || size < sizeof(AContext) + sizeof(ASiginfo) + 16384) return 0;  // with room for the signals below
+  int saved = errno;
+  _STRUCT_X86_THREAD_STATE64 *s = &context->uc_mcontext->__ss;
+  AContext *a = (AContext *)(((uintptr_t)stack + size - sizeof *a) & ~(uintptr_t)15);
+  ASiginfo *i = (ASiginfo *)a - 1;
+  memset(i, 0, sizeof *i);
+  memset(a, 0, sizeof *a);
+  *i = (ASiginfo){.signo = bus ? 7 : 11, .code = info->si_code, .addr = info->si_addr};
+  a->stack.sp = stack, a->stack.size = size;
+#define TO_GO(r) a->r = s->__##r;
+  GO_REGISTERS(TO_GO)
+  a->segments = 0x33, a->trap = 14, a->address = (uint64_t)info->si_addr;
+  // It is Go code too: it reads %fs and makes system calls, each a signal of its own. The return from this one blocks them again.
+  sigset_t ours;
+  sigemptyset(&ours);
+  sigaddset(&ours, SIGSEGV), sigaddset(&ours, SIGBUS), sigaddset(&ours, SIGSYS);
+  pthread_sigmask(SIG_UNBLOCK, &ours, NULL);
+  call_on(i, handler, i->signo, i, a);
+#define FROM_GO(r) s->__##r = a->r;
+  GO_REGISTERS(FROM_GO)
+  errno = saved;
+  return 1;
+}
+
 static void on_go_fault(int sig, siginfo_t *info, void *context) {
   uint8_t *at = (uint8_t *)((ucontext_t *)context)->uc_mcontext->__ss.__rip;
-  Module *m = (uintptr_t)info->si_addr < GO_BLOCK ? elf_module_for(at) : NULL;
-  if (m && elf_find(m, "x_cgo_inittls")) {
+  Module *m = elf_module_for(at);
+  if (m && !elf_find(m, "x_cgo_inittls")) m = NULL;
+  if (m && (uintptr_t)info->si_addr < GO_BLOCK) {
     uint8_t *page = (uint8_t *)((uintptr_t)at & ~(uintptr_t)(A_PAGE - 1));
     // Another thread may have changed it since this one read it: then it is run again as it is.
     if (at[0] == 0x65 || (reads_fs(at) && !mprotect(page, A_PAGE, PROT_READ | PROT_WRITE | PROT_EXEC))) {
@@ -209,6 +273,7 @@ static void on_go_fault(int sig, siginfo_t *info, void *context) {
       return;
     }
   }
+  if (m && go_takes(m, sig == SIGBUS, info, context)) return;
   struct sigaction *old = &before_go[sig == SIGBUS];
   if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, context);
   else if (old->sa_handler == SIG_DFL) signal(sig, SIG_DFL);  // faults again, and ends the process

@@ -17,6 +17,13 @@ if [[ ! -f "$tmp/libfixture.so" ]]; then
 fi
 "$bin/x86_64-linux-android30-clang++" -shared -fPIC -O2 -fstack-protector-all -std=c++17 "$here/modern.cpp" -o "$tmp/libmodern.so"
 "$bin/llvm-nm" -D -u "$tmp/libmodern.so" | grep __tls_get_addr  # what it is for: not the compiler's emulated ones
+# A real Go library, where there is a Go to build it.
+if command -v go >/dev/null; then
+  (cd "$here" && GO111MODULE=off CGO_ENABLED=1 GOOS=android GOARCH=amd64 CC="$bin/x86_64-linux-android26-clang" \
+    go build -buildmode=c-shared -o "$tmp/libgofixture.so" gofixture.go)
+else
+  echo "skipped: the Go library (no go on the PATH)"
+fi
 cp "$root"/testapks/composeapp/app/src/main/jniLibs/x86_64/libunwind{runtime,fixture}.so "$tmp/"
 # The shared C++ runtime, as the apps that need it ship it.
 shared="$(find "$ndk" -name libc++_shared.so -path '*x86_64-linux-android*' | head -1)"

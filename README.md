@@ -22,9 +22,10 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 
 | | Result |
 |---|---|
-| Flutter test app, release build | 38 of 39 checks pass. The other wants 120 fps; this Mac draws 60 |
+| Flutter test app, release build | 38 of 39 checks pass. The other wants a steady 120 fps; this Mac draws about 100 |
 | Flutter apps: LocalSend, Tu Expense | Open and draw their first screen |
 | React Native apps: Demodulate, Jitsi Meet | Open and draw their first screen |
+| Launch of the test app | 1.75 s, 2.8 s without the startup cache (`scripts/train.sh`) |
 | Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
 
 To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
@@ -34,7 +35,7 @@ also need the Android SDK's emulator installed, or `./apksim gles install`.
 > [!NOTE]
 > **The port is experimental, and some apps may not run.**
 > - Apps with native libraries need `x86_64` versions of them. ARM-only APKs do not run.
-> - The apps above were opened, not used at length. A nil pointer that a Go app would recover from ends it.
+> - The apps above were opened, not used at length.
 > - The rest of this page is the original project's. Its Homebrew install, speeds and compatibility results are for
 >   Apple Silicon, not this port. On an Apple Silicon Mac, use the [original project](https://github.com/aglose/apksim).
 
