@@ -6,16 +6,25 @@
   <a href="https://apksim.dev/latest/"><img src="https://img.shields.io/badge/docs-apksim.dev-6750a4" alt="Documentation"></a>
 </p>
 
-> [!WARNING]
-> **This fork is a trial to support Intel Macs.** It follows [aglose/apksim](https://github.com/aglose/apksim), which
-> supports Apple Silicon Macs, and adds what Intel Macs need. It is experimental, and some apps may not run.
->
-> - APKs with native libraries need `x86_64` versions of them. ARM-only APKs do not run.
-> - Flutter and React Native apps have not been tested on Intel yet. Flutter debug builds may not run.
-> - The rest of this page is the original project's: its Homebrew install, speeds and compatibility results are not for
->   this fork. To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`.
->
-> On an Apple Silicon Mac, use the [original project](https://github.com/aglose/apksim).
+## This port brings apksim to Intel Macs
+
+The [original apksim](https://github.com/aglose/apksim) runs on Apple Silicon Macs. **This port makes it work on Intel Macs too:**
+Android apps on the Mac you already have, still as one process, with no emulator and no VM. As of December 2026, it is
+the only public Intel Mac port we know of.
+
+What the port adds for Intel:
+- a loader for Android's `x86_64` native libraries, and the Android C library they expect
+- Linux system calls and locks, thread-local variables and C++ exceptions, as those libraries use them
+- checks that run on real Intel Macs in GitHub Actions
+
+To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`.
+
+> [!NOTE]
+> **The port is experimental, and some apps may not run.**
+> - Apps with native libraries need `x86_64` versions of them. ARM-only APKs do not run.
+> - Flutter and React Native support is being ported and has not been tested on Intel yet.
+> - The rest of this page is the original project's. Its Homebrew install, speeds and compatibility results are for
+>   Apple Silicon, not this port. On an Apple Silicon Mac, use the [original project](https://github.com/aglose/apksim).
 
 **Run Android apps built with Jetpack Compose, React Native or Flutter on your Apple Silicon Mac.** Test your app in Linux CI or share a live browser preview with a teammate.
 
