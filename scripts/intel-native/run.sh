@@ -20,7 +20,10 @@ shared="$(find "$ndk" -name libc++_shared.so -path '*x86_64-linux-android*' | he
 cp "$shared" "$tmp/"
 "$bin/llvm-readelf" -d "$tmp/libfixture.so" | grep NEEDED || true
 jdk="${JAVA_HOME:-$(/usr/libexec/java_home)}"
-src=(elfloader aaudio bionic bionic_common bionic_libc bionic_sys bionic_wchar bionic_net bionic_events jnigraphics assets alooper atrace crashnotes bionic_x86)
+# The sources scripts/build-native.sh links into libelfloader.dylib on an Intel Mac.
+src=(elfloader aaudio bionic bionic_common bionic_signals bionic_libc bionic_fts bionic_sys bionic_wchar bionic_net
+  bionic_events bionic_inotify jnigraphics nativegl msaaresolve externaltex hwbuffer assets alooper atrace sharedmem
+  crashnotes bionic_x86)
 objs=()
 for s in "${src[@]}"; do objs+=("$root/native/$s.c"); done
 clang -O1 -g -DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN -Wno-deprecated-declarations -I"$jdk/include" -I"$jdk/include/darwin" \
