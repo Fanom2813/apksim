@@ -15,6 +15,9 @@ trap 'rm -rf "$tmp"' EXIT
 if [[ ! -f "$tmp/libfixture.so" ]]; then
   "$bin/x86_64-linux-android26-clang++" -shared -fPIC -O2 -fstack-protector-all -std=c++17 "$here/fixture.cpp" -o "$tmp/libfixture.so"
 fi
+"$bin/x86_64-linux-android30-clang++" -shared -fPIC -O2 -fstack-protector-all -std=c++17 "$here/modern.cpp" -o "$tmp/libmodern.so"
+"$bin/llvm-nm" -D -u "$tmp/libmodern.so" | grep __tls_get_addr  # what it is for: not the compiler's emulated ones
+cp "$root"/testapks/composeapp/app/src/main/jniLibs/x86_64/libunwind{runtime,fixture}.so "$tmp/"
 # The shared C++ runtime, as the apps that need it ship it.
 shared="$(find "$ndk" -name libc++_shared.so -path '*x86_64-linux-android*' | head -1)"
 cp "$shared" "$tmp/"
@@ -30,4 +33,4 @@ clang -O1 -g -DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN -Wno-deprecated-declarations -
   -I"$root/native" "${objs[@]}" "$root/native/linux/jnibridge_linux.c" "$here/harness.c" -o "$tmp/harness" \
   -framework AudioToolbox -L"$jdk/lib/server" -ljvm -Wl,-rpath,"$jdk/lib/server"
 cd "$tmp"
-./harness "$tmp" libc++_shared.so libfixture.so
+./harness "$tmp"

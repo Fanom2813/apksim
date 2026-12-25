@@ -141,3 +141,85 @@ long linux_syscall(long n, long a, long b, long c, long d, long e, long f) {
     fprintf(stderr, "[apksim] native code made a Linux system call nothing here implements: number %ld (x86_64's); it gets ENOSYS\n", n);
   return -A_ENOSYS;
 }
+
+// ---------------------------------------------------------------- C++ exceptions, as linux/bionic_linux.c has them on x86_64
+// Android's libc has the C++ unwinder's _Unwind_Resume, and a library built without its own (React Native's Reanimated)
+// imports it: its functions call it once they have cleaned up after an exception that passes through them. The host's
+// will not do, as it would call the app's libc++_shared with frames of its own kind, and libc++_shared keeps its
+// unwinder to itself. But it has what throws an exception again, from where it is called: the frames above are the same, so
+// the exception goes on to the handler it was on its way to.
+typedef struct { void *thrown; void *rethrow; } Rethrow;  // returned in rax and rdx
+
+// _Unwind_Exception's first field is the exception's class: LLVM's C++, whose last byte tells an exception from a
+// reference to one (std::rethrow_exception's).
+#define CXX_EXCEPTION 0x434C4E47432B2B00ull  // "CLNGC++\0"
+
+// The library's own C++ runtime, as another one may be loaded for all to see.
+static void *runtime_function(Module *from, const char *name) {
+  void *p = elf_find_in_group(from, name);
+  return p ? p : elf_find_visible(from, name);
+}
+
+__attribute__((visibility("hidden"), used)) Rethrow bionic_rethrow(uint64_t *exception, void *caller) {
+  static __thread void *held;
+  static __thread void (*release)(void *);
+  Module *from = elf_module_for(caller);
+  void *(*begin)(void *) = runtime_function(from, "__cxa_begin_catch");
+  void (*end)(void) = runtime_function(from, "__cxa_end_catch");
+  void *(*current)(void) = runtime_function(from, "__cxa_current_primary_exception");
+  void (*drop)(void *) = runtime_function(from, "__cxa_decrement_exception_refcount");
+  void *rethrow = runtime_function(from, "__cxa_rethrow_primary_exception");
+  int foreign = (*exception & ~0xffull) != CXX_EXCEPTION;
+  if (foreign || !begin || !end || !current || !drop || !rethrow) {
+    dprintf(bionic_log_fd(), "[apksim] an exception passed through %s, which uses Android's own unwinder (_Unwind_Resume), and %s\n",
+            from ? from->name : "a library",
+            foreign ? "it is not one of libc++'s, the only kind apksim can go on with" : "no libc++_shared.so is loaded to go on with it");
+    abort();
+  }
+  // Caught here, which undoes the throw's count of uncaught exceptions, and kept past the catch.
+  begin(exception);
+  void *thrown = current();
+  end();
+  if (!thrown) abort();  // the class above is one libc++ keeps, so this is not reached
+  // The rethrow takes a reference of its own, so this one is over once it has. It does not return, so the next exception
+  // on this thread is what lets it go: before the new one is kept, as the old one's destructor can come through here too,
+  // and would let that go. What it leaves here itself goes the same way.
+  while (held) {
+    void *old = held;
+    held = NULL;
+    release(old);
+  }
+  held = thrown;
+  release = drop;
+  return (Rethrow){thrown, rethrow};
+}
+
+// Leaves no frame of its own, as an unwinder that knows only the app's libraries could not pass one.
+void bionic_unwind_resume(void *exception);
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl _bionic_unwind_resume\n"
+    "_bionic_unwind_resume:\n"
+    "  movq (%rsp), %rsi\n"
+    "  subq $8, %rsp\n"
+    "  call _bionic_rethrow\n"
+    "  addq $8, %rsp\n"
+    "  movq %rax, %rdi\n"
+    "  jmp *%rdx\n");
+
+// ---------------------------------------------------------------- symbol table
+void *elf_tls_get_addr(void *index);  // elfloader.c
+
+typedef struct { const char *name; void *fn; } Entry;
+#define E(a, b) {a, (void *)b}
+// What Android's x86_64 libraries import and arm64's do not, or not yet.
+void *x86_lookup(const char *name) {
+  static const Entry table[] = {
+      E("__tls_get_addr", elf_tls_get_addr), E("_Unwind_Resume", bionic_unwind_resume),
+  };
+  for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
+    if (!strcmp(table[i].name, name)) return table[i].fn;
+  }
+  return NULL;
+}

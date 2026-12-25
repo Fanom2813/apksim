@@ -407,7 +407,6 @@ int raw_ready(void) {
   return usable;
 }
 #endif
-#endif
 
 // ---------------------------------------------------------------- Linux system calls (macOS)
 #ifdef __APPLE__

@@ -1,45 +1,70 @@
-// Loads fixture.so (and the libc++_shared.so it needs) through the Intel Mac's ELF loader, with no JVM, and calls its
+// Loads run.sh's libraries (and what they need) through the Intel Mac's ELF loader, with no JVM, and calls its
 // self-checks. Each prints one line; the exit code is the number that failed.
 #include "elfloader.h"
+#include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int main(int argc, char **argv) {
-  if (argc < 3) {
-    fprintf(stderr, "usage: harness LIBDIR LIB.so [more.so ...]\n");
-    return 2;
-  }
-  elf_set_search_dir(argv[1]);
-  char err[1024] = {0};
-  Module *m = NULL;
-  for (int i = 2; i < argc; i++) {
-    char path[1200];
-    snprintf(path, sizeof path, "%s/%s", argv[1], argv[i]);
-    m = elf_load(path, err, sizeof err);
-    if (!m) {
-      fprintf(stderr, "load %s failed: %s\n", argv[i], err);
-      return 1;
-    }
-    fprintf(stderr, "loaded %s\n", argv[i]);
-  }
-  static const char *checks[] = {"fx_string_and_containers", "fx_exceptions", "fx_threads", "fx_stack_guard",
-                                 "fx_stdio_and_math", "fx_clock_and_sleep", "fx_pthread_key_and_once", "fx_static_init",
-                                 "fx_stat_layout", "fx_open_flags", "fx_epoll_events", "fx_uname_machine"};
-  static const int want[] = {1, 3, 1, 1, 1, 1, 1, 1, 31, 15, 7, 1};
+static Module *load(const char *dir, const char *name) {
+  char path[1200], err[1024] = {0};
+  snprintf(path, sizeof path, "%s/%s", dir, name);
+  Module *m = elf_load(path, err, sizeof err);
+  fprintf(stderr, m ? "loaded %s\n" : "load %s failed: %s\n", name, err);
+  return m;
+}
+
+typedef struct { const char *name; int want; } Check;
+static int run(Module *m, const Check *checks) {
   int failed = 0;
-  for (size_t i = 0; i < sizeof checks / sizeof *checks; i++) {
-    int (*fn)(void) = elf_find(m, checks[i]);
+  for (const Check *c = checks; c->name; c++) {
+    int (*fn)(void) = elf_find(m, c->name);
     if (!fn) {
-      printf("MISSING %s\n", checks[i]);
+      printf("MISSING %s\n", c->name);
       failed++;
       continue;
     }
     fflush(stdout);
     int r = fn();
-    printf("%s %s = %d\n", r == want[i] ? "ok  " : "FAIL", checks[i], r);
+    printf("%s %s = %d\n", r == c->want ? "ok  " : "FAIL", c->name, r);
     fflush(stdout);
-    if (r != want[i]) failed++;
+    if (r != c->want) failed++;
   }
+  return failed;
+}
+
+// The test app's libunwindfixture.so, whose functions are JNI's: all they ask of it is NewStringUTF.
+static jstring JNICALL new_string(JNIEnv *env, const char *s) { return (jstring)strdup(s); }
+static int unwinds(Module *m, const char *name, const char *want, const char *or_this) {
+  struct JNINativeInterface_ table = {.NewStringUTF = new_string};
+  JNIEnv env = &table;
+  char symbol[128];
+  snprintf(symbol, sizeof symbol, "Java_dev_apksim_composeapp_UnwindFixture_%s", name);
+  jstring (*fn)(JNIEnv *, jobject) = elf_find(m, symbol);
+  fflush(stdout);
+  const char *seen = fn ? (const char *)fn(&env, NULL) : "no such function";
+  int ok = !strcmp(seen, want) || !strcmp(seen, or_this);
+  printf("%s unwind %s = %s\n", ok ? "ok  " : "FAIL", name, seen);
+  fflush(stdout);
+  return !ok;
+}
+
+int main(int argc, char **argv) {
+  if (argc != 2) {
+    fprintf(stderr, "usage: harness LIBDIR\n");
+    return 2;
+  }
+  elf_set_search_dir(argv[1]);
+  static const Check fixture[] = {{"fx_string_and_containers", 1}, {"fx_exceptions", 3}, {"fx_threads", 1}, {"fx_stack_guard", 1},
+                                  {"fx_stdio_and_math", 1}, {"fx_clock_and_sleep", 1}, {"fx_pthread_key_and_once", 1},
+                                  {"fx_static_init", 1}, {"fx_stat_layout", 31}, {"fx_open_flags", 15}, {"fx_epoll_events", 7},
+                                  {"fx_uname_machine", 1}, {NULL, 0}};
+  static const Check modern[] = {{"mod_thread_locals", 7}, {"mod_file_calls", 63}, {"mod_process_calls", 7}, {"mod_futexes", 31}, {NULL, 0}};
+  Module *m = load(argv[1], "libc++_shared.so") ? load(argv[1], "libfixture.so") : NULL;
+  int failed = m ? run(m, fixture) : 1;
+  m = load(argv[1], "libmodern.so");
+  failed += m ? run(m, modern) : 1;
+  m = load(argv[1], "libunwindfixture.so");  // as NativeLoaderTest expects of it
+  failed += m ? unwinds(m, "exceptions", "5050 300 0 1", "5050 300 0 0") + unwinds(m, "nested", "1000 7 0", "1000 7 0") : 1;
   return failed;
 }

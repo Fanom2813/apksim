@@ -960,6 +960,8 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
 - System calls through bionic's `syscall()` are `rawsyscalls.c`'s, as on Apple Silicon, the futexes that know their owner included: `linux_syscall`
   (`bionic_x86.c`) turns x86_64's number into arm64's (`arm64_number`, from the NDK's two `unistd_64.h`) and calls `arm64_syscall`, that file's
   `linux_syscall` by another name. The older calls arm64 does not have (`open`, `stat`, `poll`, `epoll_wait`, ...) become the newer ones.
+- `x86_lookup` (`bionic_x86.c`) has what only x86_64 libraries import: `__tls_get_addr` (thread-locals of a library built for Android 10 or later;
+  older targets emulate them) and Linux's `bionic_unwind_resume` ("C++ exceptions through a library without an unwinder").
 - A native stack overflow is reported on threads that native code starts and those that load a library. A Java thread that only calls native
   methods has no alternate signal stack, as no trampoline is in between.
 - `bionic.c`'s variadic thunks build a System V `va_list` (register save area, `gp_offset`/`fp_offset`, overflow area) instead of AAPCS64's;

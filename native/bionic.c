@@ -2065,11 +2065,18 @@ static const Entry table[] = {
     E("dladdr", s_dladdr), E("dl_iterate_phdr", s_dl_iterate_phdr),
 };
 
+#ifdef __x86_64__
+void *x86_lookup(const char *name);  // bionic_x86.c
+#endif
 void *bionic_lookup(const char *name) {
   a_stdin = stdin;
   a_stdout = stdout;
   a_stderr = stderr;
   pthread_once(&abort_once, install_abort_handler);
+#ifdef __x86_64__
+  void *x86 = x86_lookup(name);
+  if (x86) return x86;
+#endif
   void *audio = aaudio_lookup(name);
   if (audio) return audio;
   void *net = net_lookup(name);
