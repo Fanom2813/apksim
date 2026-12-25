@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "native/mac/aarch64/libandroid_runtime.dylib"
+NAMES = {"arm64": "native/mac/aarch64/libandroid_runtime.dylib", "x86_64": "native/mac/x86_64/libandroid_runtime.dylib"}
 
 
 def uuid(library):
@@ -25,17 +25,19 @@ def uuid(library):
 
 
 if len(sys.argv) > 1:
-    found = uuid(Path(sys.argv[1]).read_bytes())
+    library = Path(sys.argv[1]).read_bytes()
+    found = {"x86_64" if struct.unpack_from("<I", library, 4)[0] == 0x01000007 else "arm64": uuid(library)}
 else:
     jars = sorted((ROOT / "work/lib").glob("android-all-instrumented-*.jar"))
     if not jars:
         print("hwui-patch-check: no android-all-instrumented jar in work/lib, skipped")
         sys.exit(0)
     with zipfile.ZipFile(jars[-1]) as jar:
-        found = uuid(jar.read(NAME))
-line = re.search(r"LIBRARY\[16\] = \{([^}]*)\}", (ROOT / "native/hwuipatch.c").read_text())[1]
-known = "".join(re.findall(r"0x(\w\w)", line)).upper()
-if found != known:
-    sys.exit(f"hwui-patch-check: the library's UUID is {found}, native/hwuipatch.c knows {known}: read its filterMask and "
-             "vtables again, run scripts/shadow-check.py, then change LIBRARY")
-print(f"hwui-patch-check: ok ({known})")
+        found = {cpu: uuid(jar.read(name)) for cpu, name in NAMES.items()}
+lines = re.findall(r"LIBRARY\[16\] = \{([^}]*)\}", (ROOT / "native/hwuipatch.c").read_text())
+known = dict(zip(("x86_64", "arm64"), ("".join(re.findall(r"0x(\w\w)", line)).upper() for line in lines)))
+for cpu, is_now in found.items():
+    if is_now != known[cpu]:
+        sys.exit(f"hwui-patch-check: the {cpu} library's UUID is {is_now}, native/hwuipatch.c knows {known[cpu]}: read its filterMask and "
+                 "vtables again, run scripts/shadow-check.py, then change LIBRARY")
+print(f"hwui-patch-check: ok ({', '.join(found.values())})")

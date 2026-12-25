@@ -847,18 +847,21 @@ static void x_glEGLImageTargetTexture2DOES(GLenum target, void *image) {
 static void *x_eglCreateContext(void *display, void *config, void *share, const GLint *attributes) {
   static void *(*real)(void *, void *, void *, const GLint *);
   if (!real && !(real = LIBRARY("eglCreateContext", void *(*)(void *, void *, void *, const GLint *)))) return NULL;
-  return externaltex_context(real(display, config, share, attributes), share);
+  void *made = real(display, config, share, attributes);
+  if (made) nativegl_context_gone(made);
+  return externaltex_context(made, share);
 }
 
 static unsigned x_eglDestroyContext(void *display, void *egl) {
   static unsigned (*real)(void *, void *);
   if (!real && !(real = LIBRARY("eglDestroyContext", unsigned (*)(void *, void *)))) return 0;
-  if (egl) forget_context(egl);
+  if (egl) forget_context(egl), nativegl_context_gone(egl);
   return real(display, egl);
 }
 
 void *externaltex_display_end(void) {
   forget_context(NULL);
+  nativegl_context_gone(NULL);
   pthread_mutex_lock(&images_lock);
   Image *all = images;
   images = NULL;

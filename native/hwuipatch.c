@@ -29,7 +29,11 @@ static const char *const NAMES[] = {
     "__ZN13SkMaskBuilder10AllocImageEmNS_9AllocTypeE",
 };
 // Its LC_UUID, which the linker makes from the contents.
+#ifdef __x86_64__
+static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0x6D, 0x55, 0x55, 0x31, 0x44, 0xA1, 0xDC, 0x6C, 0xB1, 0x24, 0x29, 0xFA, 0x03};  // Intel
+#else
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
+#endif
 enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, COUNT };
 
 // ---- The layer queue. CanvasContext queues each hardware layer whose content changed, and the pipeline draws the queued

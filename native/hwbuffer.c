@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "elfloader.h"
+#include "pixels.h"
 
 typedef struct {
   uint32_t width, height, layers, format;
@@ -145,8 +146,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_video_GraphicFrame_toRgba(JNIEnv *env, jc
   if (!b) return;
   pthread_mutex_lock(&b->lock);
   if (b->bgra) {
-    uint32_t *p = (uint32_t *)b->pixels;
-    for (size_t i = 0, n = b->size / 4; i < n; i++) p[i] = (p[i] & 0xff00ff00u) | ((p[i] >> 16) & 0xff) | ((p[i] & 0xff) << 16);
+    pixels_swap((uint32_t *)b->pixels, (const uint32_t *)b->pixels, b->size / 4, 0);
     b->bgra = 0;
   }
   pthread_mutex_unlock(&b->lock);

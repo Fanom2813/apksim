@@ -10,7 +10,13 @@
 #include <string.h>
 
 // A low-latency session opened here and then failed its first frame: no more of them in this process.
+#ifdef __x86_64__
+// Nor any on an Intel Mac: that encoder leaves the colours out of the stream (its VUI), so that a player takes BT.601 for a small
+// picture's, and takes longer (822x1782: 12.4 ms a frame, the ordinary one 10.7).
+static _Atomic int lowLatencyFails = 1;
+#else
 static _Atomic int lowLatencyFails;
+#endif
 
 typedef struct {
   VTCompressionSessionRef session;
@@ -223,6 +229,9 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_video_H264Encoder_nativeOpenYuv(JNIEnv *
   CFStringRef level = profile == 8 ? kVTProfileLevel_H264_High_AutoLevel : profile == 4 ? kVTProfileLevel_H264_Main_AutoLevel
       : profile == 2 ? kVTProfileLevel_H264_Baseline_AutoLevel : kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel;
   OSStatus s = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, level);
+  // The software encoder, which Intel Macs have for small pictures (320x240), knows only Baseline: the same but for tools
+  // (slice groups, redundant slices) that VideoToolbox makes no use of.
+  if (s != noErr && profile == 1) s = VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel);
   setInt(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, 0x7fffffff);  // key frames only when asked for: SimEncoder counts
   if (fps > 0) setInt(session, kVTCompressionPropertyKey_ExpectedFrameRate, fps);
   CFNumberRef rate = CFNumberCreate(NULL, kCFNumberIntType, &bps);

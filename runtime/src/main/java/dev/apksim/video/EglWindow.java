@@ -206,7 +206,7 @@ public final class EglWindow {
     }
     if (HostOs.MAC) {  // as makePixels, with the app's context, which is current on it already
       try (Arena a = Arena.ofConfined()) {
-        readPixels(a.allocate(4), 1, 1);
+        readPixels(a.allocate(4), 1, 1, null);
       }
     }
     pbuffer = made;
@@ -219,6 +219,8 @@ public final class EglWindow {
 
   // ---------------------------------------------------------------- the frame
 
+  private boolean upright;  // the pixels read last are as a Bitmap has them, top row first
+
   /**
    * The window's picture, with the context's state as it was. The pixels go in as they are: a window's colours are
    * premultiplied by its alpha, as a Bitmap's are. GL's first row is the bottom one.
@@ -226,7 +228,9 @@ public final class EglWindow {
   private Bitmap read(boolean opaque) {
     if (pixels == null) pixels = ByteBuffer.allocateDirect(width * height * 4);
     MemorySegment px = MemorySegment.ofBuffer(pixels.clear());
-    if (!readPixels(px, width, height)) return null;
+    upright = false;
+    if (!readPixels(px, width, height, opaque)) return null;
+    if (upright) return picture();
     int alpha = opaque ? 0xff000000 : 0;
     int[] top = new int[width];
     int[] bottom = new int[width];
@@ -240,6 +244,10 @@ public final class EglWindow {
       MemorySegment.copy(top, 0, px, ValueLayout.JAVA_INT, up, width);
       MemorySegment.copy(bottom, 0, px, ValueLayout.JAVA_INT, down, width);
     }
+    return picture();
+  }
+
+  private Bitmap picture() {
     Bitmap b = pictures.spare(width, height);
     b.copyPixelsFromBuffer(pixels);
     return b;
@@ -259,9 +267,9 @@ public final class EglWindow {
 
   /**
    * glReadPixels of [width] by [height] in the window's corner: from its framebuffer, not one of the app's, and with no pack
-   * state of the app's.
+   * state of the app's. With [opaque] given it is the whole window's, into {@link #pixels}, and may come {@link #upright}.
    */
-  private boolean readPixels(MemorySegment to, int width, int height) {
+  private boolean readPixels(MemorySegment to, int width, int height, Boolean opaque) {
     String version = Gl.string(Gl.call("glGetString", "PI", 0x1F02 /* GL_VERSION */));
     if (version == null) return false;
     boolean es1 = version.startsWith("OpenGL ES-");  // "OpenGL ES-CM 1.1": framebuffer objects are an extension there
@@ -278,7 +286,8 @@ public final class EglWindow {
     int skipRows = es3 ? pack(0x0D03 /* GL_PACK_SKIP_ROWS */, 0) : 0;
     int skipPixels = es3 ? pack(0x0D04 /* GL_PACK_SKIP_PIXELS */, 0) : 0;
 
-    Gl.call("glReadPixels", "VIIIIIIP", 0, 0, width, height, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, to);
+    upright = opaque != null && !es1 && Gl.readFrame(pixels, width, height, VideoToolbox.BITMAP_BGRA, opaque);
+    if (!upright) Gl.call("glReadPixels", "VIIIIIIP", 0, 0, width, height, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, to);
 
     if (skipPixels != 0) pack(0x0D04, skipPixels);
     if (skipRows != 0) pack(0x0D03, skipRows);

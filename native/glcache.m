@@ -449,8 +449,8 @@ static NSString *environment(void *symbol) {
   return [NSString stringWithFormat:@"%02x%02x%02x%02x%02x%02x%02x%02x", d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]];
 }
 
-// The device ANGLE takes: the system's own choice, or the one ANGLE_PREFERRED_DEVICE is part of the name of ("intel"
-// on a Mac with two GPUs). Each vendor's is a class of its own, and the one hooked has to be ANGLE's.
+// The device ANGLE takes: the system's own choice, or the one ANGLE_PREFERRED_DEVICE is part of the name of (the launcher
+// says "intel" on an Intel Mac). Each vendor's is a class of its own, and the one hooked has to be ANGLE's.
 static id<MTLDevice> angles_device(void) {
   const char *wanted = getenv("ANGLE_PREFERRED_DEVICE");
   if (wanted && *wanted)

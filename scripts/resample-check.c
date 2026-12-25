@@ -1,5 +1,6 @@
 // clang -O2 scripts/resample-check.c -o /tmp/resample-check && /tmp/resample-check
 #include "../native/resample.h"
+#include "../native/pixels.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -53,6 +54,21 @@ int main(void) {
     double s=bench(scaleRowScalar,sizes[i]), v=bench(scaleRowAVX2,sizes[i]);
     printf("%d px: scalar %.2f, AVX2 %.2f ns/px (%.2fx)\n",sizes[i],s,v,s/v);
   }
+  // pixels.h: whole frames' loops, at every length and offset, in place too, and nothing past the end.
+  static uint32_t from[80], plain[80], fast[80];
+  for (int i=0;i<80;i++) from[i]=(uint32_t)rand()*2654435761u;
+  for (int n=0;n<=64;n++) for (int off=0;off<9;off++) for (int or=0;or<2;or++) {
+    uint32_t alpha=or?0xff000000u:0;
+    memset(plain,0x55,sizeof plain); memset(fast,0x55,sizeof fast);
+    pixels_copy_plain(plain+off,from+off,n,alpha); pixels_copy_avx2(fast+off,from+off,n,alpha);
+    int bad=memcmp(plain,fast,sizeof fast);
+    pixels_swap_plain(plain+off,from+off,n,alpha); pixels_swap_avx2(fast+off,from+off,n,alpha);
+    bad|=memcmp(plain,fast,sizeof fast);
+    pixels_swap_avx2(fast+off,fast+off,n,alpha); pixels_copy_plain(plain+off,from+off,n,alpha);
+    bad|=memcmp(plain,fast,sizeof fast);
+    if (bad) { fprintf(stderr,"pixels.h: AVX2 mismatch at %d pixels, offset %d\n",n,off); return 1; }
+  }
+  puts("1170 pixel loops passed");
 #endif
   return 0;
 }

@@ -147,6 +147,7 @@ public final class Gl {
     static native long replacement(String name, long getString, long getProcAddress);
     static native void windows(Class<?> windows);
     static native void lock();
+    static native boolean readFrame(long getProcAddress, java.nio.ByteBuffer to, int width, int height, boolean bgra, boolean opaque);
     static native void unlock();
     static native boolean initialize(long eglInitialize, long display, int[] version);
     static native int terminate(long eglTerminate, long display);
@@ -155,6 +156,22 @@ public final class Gl {
   /** eglInitialize, counted with native code's (jnigraphics.c): the display ends with the last {@link #terminate}. [version]: major, minor. */
   static boolean initialize(long display, int[] version) {
     return Native.initialize(egl.find("eglInitialize").orElseThrow().address(), display, version);
+  }
+
+  private static final boolean INTEL_MAC = dev.apksim.HostOs.MAC && System.getProperty("os.arch").equals("x86_64");
+
+  /**
+   * The current read framebuffer's pixels as a Bitmap holds them, top row first, by way of a buffer that the GPU fills
+   * (nativegl.c, read_by_buffer). False where that is not done: anywhere but on an Intel Mac.
+   */
+  public static boolean readFrame(java.nio.ByteBuffer to, int width, int height, boolean bgra, boolean opaque) {
+    if (!INTEL_MAC || !on()) return false;
+    Native.lock();
+    try {
+      return Native.readFrame(egl.find("eglGetProcAddress").orElseThrow().address(), to, width, height, bgra, opaque);
+    } finally {
+      Native.unlock();
+    }
   }
 
   /** 0: failed, 1: others still use the display, 2: it ended, and its contexts and surfaces with it. */

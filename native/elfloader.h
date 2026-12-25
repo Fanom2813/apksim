@@ -256,6 +256,11 @@ int nativegl_load(void);                   // loads it, once; 0 if there is none
 const char *nativegl_problem(void);        // why not, for the end of "NAME draws with OpenGL ES"
 int nativegl_current(void);                // whether native code has a context of it current on this thread
 void nativegl_error(int error);            // what the next eglGetError on this thread says; 0: what the library does
+#if defined(__APPLE__) && defined(__x86_64__)
+void nativegl_context_gone(void *context);  // nativegl.c, read_by_buffer
+#else
+static inline void nativegl_context_gone(void *context) { (void)context; }
+#endif
 void *nativegl_surfaces_end(void);         // the display ends: takes every window surface off the list, for
 void nativegl_surfaces_free(void *all);    // this, which calls Java: not under gles_lock
 static inline int is_gl(const char *n) { return n[0] == 'g' && n[1] == 'l' && n[2] >= 'A' && n[2] <= 'Z'; }

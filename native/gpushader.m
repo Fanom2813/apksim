@@ -14,12 +14,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+// On an Intel Mac with two GPUs, the one that shares the CPU's memory, as each picture is copied back (rendering.md, native.md "Intel
+// Macs"); APKSIM_GPU=discrete for the other.
+static id<MTLDevice> best_device(void) {
+#ifdef __x86_64__
+  const char *wanted = getenv("APKSIM_GPU");
+  if (!wanted || strcmp(wanted, "discrete"))
+    for (id<MTLDevice> d in MTLCopyAllDevices()) if (d.lowPower) return d;
+#endif
+  return MTLCreateSystemDefaultDevice();
+}
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
 static atomic_int inFlight;
 
 static id<MTLCommandQueue> ensureQueue(void) {
-  if (!device) device = MTLCreateSystemDefaultDevice();
+  if (!device) device = best_device();
   if (!queue && device) queue = [device newCommandQueueWithMaxCommandBufferCount:8];
   return queue;
 }
@@ -132,7 +142,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_gpu_GpuNative_loadCpuPipeline(JNIEnv *en
 
 static id<MTLTexture> ensureInputTexture(ApksimInput *inp) {
   if (!inp || !inp.pixels) return nil;
-  if (!device) device = MTLCreateSystemDefaultDevice();
+  if (!device) device = best_device();
   if (!inp.tex) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                  width:(NSUInteger)inp.w
@@ -157,7 +167,7 @@ static id<MTLTexture> ensureInputTexture(ApksimInput *inp) {
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_gpu_GpuNative_compile(JNIEnv *env, jclass c, jstring source, jobjectArray errorOut) {
   @autoreleasepool {
-    if (!device) device = MTLCreateSystemDefaultDevice();
+    if (!device) device = best_device();
     NSError *error = nil;
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.mathMode = MTLMathModeFast;
@@ -213,7 +223,7 @@ static ApksimTarget *takeTarget(int w, int h) {
       return t;
     }
   }
-  if (!device) device = MTLCreateSystemDefaultDevice();
+  if (!device) device = best_device();
   ApksimTarget *t = [ApksimTarget new];
   t.bytes = need;
   t.buffer = [device newBufferWithLength:need options:MTLResourceStorageModeShared];

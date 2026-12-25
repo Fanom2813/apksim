@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "elfloader.h"
+#include "pixels.h"
 
 typedef void *EGLDisplay, *EGLConfig, *EGLSurface, *EGLContext;
 typedef unsigned EGLBoolean;
@@ -225,13 +226,6 @@ static struct {
   void (*glBindBuffer)(unsigned, unsigned);
   void (*glPixelStorei)(unsigned, int);
   void (*glReadPixels)(int, int, int, int, unsigned, unsigned, void *);
-#ifdef INTEL_MAC
-  void (*glGenBuffers)(int, unsigned *);
-  void (*glDeleteBuffers)(int, const unsigned *);
-  void (*glBufferData)(unsigned, intptr_t, const void *, unsigned);
-  void *(*glMapBufferRange)(unsigned, intptr_t, intptr_t, unsigned);
-  unsigned char (*glUnmapBuffer)(unsigned);
-#endif
 } real;
 
 // dyld's message names every path it tried: the reason for the first, which is the file asked for.
@@ -297,9 +291,6 @@ static void load_library(void) {
     EGL(GetCurrentSurface); EGL(GetCurrentContext); EGL(SwapBuffers); EGL(GetError); EGL(GetProcAddress);
     EGL(CreateContext); EGL(CopyBuffers); EGL(BindTexImage); EGL(ReleaseTexImage);
     GL(glGetString); GL(glGetIntegerv); GL(glBindFramebuffer); GL(glBindBuffer); GL(glPixelStorei); GL(glReadPixels);
-#ifdef INTEL_MAC
-    GL(glGenBuffers); GL(glDeleteBuffers); GL(glBufferData); GL(glMapBufferRange); GL(glUnmapBuffer);
-#endif
     void **all = (void **)&real;
     for (size_t i = 1; i < sizeof real / sizeof(void *); i++) {  // all but the first, which is an extension or EGL 1.5's
       if (!all[i]) strlcpy(why, "it lacks functions this needs", sizeof why);
@@ -723,9 +714,7 @@ static int32_t w_post(JNIEnv *env, Window *w) {
       d[3] = 255;
     }
   } else if (swap) {
-    const uint32_t *s = (const uint32_t *)w->bits;
-    uint32_t *d = (uint32_t *)w->posted;
-    for (size_t i = 0; i < n; i++) d[i] = (s[i] & 0xff00ff00u) | ((s[i] >> 16) & 0xff) | ((s[i] & 0xff) << 16);
+    pixels_swap((uint32_t *)w->posted, (const uint32_t *)w->bits, n, 0);
   } else {
     memcpy(w->posted, w->bits, n * 4);
   }
@@ -949,7 +938,12 @@ static EGLContext e_create_context(EGLDisplay display, EGLConfig config, EGLCont
   if (!ready()) return NULL;
   static const EGLint android[] = {EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_NONE};
   EGLint copy[65];
-  return LOCKED(externaltex_context(real.CreateContext(display, config, share, without(attributes, android, copy, 65)), share));
+  gles_lock();
+  EGLContext made = real.CreateContext(display, config, share, without(attributes, android, copy, 65));
+  if (made) nativegl_context_gone(made);
+  made = externaltex_context(made, share);
+  gles_unlock();
+  return made;
 }
 
 static EGLSurface pbuffer(EGLDisplay display, EGLConfig config, int w, int h) {
@@ -1125,29 +1119,84 @@ static EGLContext e_get_current_context(void) { return gles_current() && nativeg
 
 #ifdef INTEL_MAC
 // The frame by way of a buffer of OpenGL's, or 0. An Intel Mac's GPUs keep a texture in tiles, which glReadPixels into
-// memory has the driver undo on the CPU, a pixel at a time; into a buffer the GPU does it. The buffer is
-// made anew for each frame: one that was kept would be a name in a context that the app may have ended meanwhile.
-static int read_by_buffer(WinSurface *ws, unsigned format, uint32_t opaque) {
+// memory has the driver undo on the CPU, a pixel at a time; into a buffer the GPU does it. Each context keeps one, as
+// the first read of a new one takes 3 ms longer on a Radeon; it goes with the context (nativegl_context_gone).
+static struct Readback { EGLContext context; unsigned buffer; size_t size; int bgra; int es2; } readbacks[8];
+static pthread_mutex_t readbacks_lock = PTHREAD_MUTEX_INITIALIZER;  // which is whose; the rest is its context's thread's
+
+// The context [context] has ended, or is a new one, perhaps at the address of one that has. NULL: all of them have ended.
+void nativegl_context_gone(void *context) {
+  pthread_mutex_lock(&readbacks_lock);
+  for (int i = 0; i < 8; i++) if (!context || readbacks[i].context == context) readbacks[i] = (struct Readback){0};
+  pthread_mutex_unlock(&readbacks_lock);
+}
+
+// Reads w x h pixels of the current read framebuffer into `to`, top row first, with no pack state set and nothing bound to the
+// pack buffer, as it leaves them. `swap`: `to` has B, G, R, A. `proc`: eglGetProcAddress, Java's or native code's.
+static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, uint32_t opaque, uint32_t *to) {
   enum { STREAM_READ = 0x88E1, MAP_READ_BIT = 1 };
-  size_t size = (size_t)ws->w * ws->h * 4;
-  unsigned buffer = 0;
-  real.glGenBuffers(1, &buffer);
-  if (!buffer) return 0;
-  real.glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
-  real.glBufferData(GL_PIXEL_PACK_BUFFER, (intptr_t)size, NULL, STREAM_READ);
-  real.glReadPixels(0, 0, ws->w, ws->h, format, GL_UNSIGNED_BYTE, NULL);
-  const uint32_t *from = real.glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (intptr_t)size, MAP_READ_BIT);
-  if (from) {
-    for (int y = 0; y < ws->h; y++) {
-      uint32_t *to = (uint32_t *)ws->pixels + (size_t)ws->w * (ws->h - 1 - y);
-      for (int x = 0; x < ws->w; x++) to[x] = from[x] | opaque;
-      from += ws->w;
-    }
-    real.glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+  static struct {
+    EGLContext (*context)(void);
+    void (*gen)(int, unsigned *);
+    void (*bind)(unsigned, unsigned);
+    void (*data)(unsigned, intptr_t, const void *, unsigned);
+    void (*read)(int, int, int, int, unsigned, unsigned, void *);
+    void *(*map)(unsigned, intptr_t, intptr_t, unsigned);
+    unsigned char (*unmap)(unsigned);
+    void *(*map2)(unsigned, intptr_t, intptr_t, unsigned);  // OpenGL ES 2's, extensions
+    unsigned char (*unmap2)(unsigned);
+    const char *(*string)(unsigned);
+  } gl;  // under gles_lock, as every caller is
+  if (!gl.string) {
+    *(void **)&gl.context = proc("eglGetCurrentContext"), *(void **)&gl.gen = proc("glGenBuffers"), *(void **)&gl.bind = proc("glBindBuffer");
+    *(void **)&gl.data = proc("glBufferData"), *(void **)&gl.read = proc("glReadPixels"), *(void **)&gl.map = proc("glMapBufferRange");
+    *(void **)&gl.unmap = proc("glUnmapBuffer"), *(void **)&gl.map2 = proc("glMapBufferRangeEXT"), *(void **)&gl.unmap2 = proc("glUnmapBufferOES");
+    if (!gl.context || !gl.gen || !gl.bind || !gl.data || !gl.read || !gl.map || !gl.unmap) return 0;
+    *(void **)&gl.string = proc("glGetString");
+    if (!gl.string) return 0;
   }
-  real.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-  real.glDeleteBuffers(1, &buffer);
+  EGLContext context = gl.context();
+  if (!context) return 0;
+  size_t size = (size_t)w * h * 4;
+  struct Readback *kept = NULL;
+  pthread_mutex_lock(&readbacks_lock);
+  for (int i = 0; i < 8 && (!kept || kept->context != context); i++) {
+    if (readbacks[i].context == context || (!kept && !readbacks[i].context)) kept = &readbacks[i];
+  }
+  if (kept) kept->context = context;
+  pthread_mutex_unlock(&readbacks_lock);
+  if (!kept) return 0;  // eight contexts already draw to windows
+  if (!kept->buffer) {
+    const char *extensions = gl.string(GL_EXTENSIONS), *version = gl.string(GL_VERSION);
+    kept->es2 = !version || strncmp(version, "OpenGL ES ", 10) || version[10] < '3';
+    if (kept->es2 && (!extensions || !strstr(extensions, "GL_NV_pixel_buffer_object") || !strstr(extensions, "GL_EXT_map_buffer_range")
+                      || !gl.map2 || !gl.unmap2)) return 0;
+    gl.gen(1, &kept->buffer);
+    if (!kept->buffer) return 0;
+    kept->size = 0;
+    kept->bgra = extensions && strstr(extensions, "GL_EXT_read_format_bgra") != NULL;
+  }
+  gl.bind(GL_PIXEL_PACK_BUFFER, kept->buffer);
+  if (kept->size != size) gl.data(GL_PIXEL_PACK_BUFFER, (intptr_t)size, NULL, STREAM_READ);
+  kept->size = size;
+  gl.read(0, 0, w, h, swap && kept->bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  const uint32_t *from = (kept->es2 ? gl.map2 : gl.map)(GL_PIXEL_PACK_BUFFER, 0, (intptr_t)size, MAP_READ_BIT);
+  if (from) {
+    for (int y = 0; y < h; y++)
+      (swap && !kept->bgra ? pixels_swap : pixels_copy)(to + (size_t)w * (h - 1 - y), from + (size_t)w * y, (size_t)w, opaque);
+    (kept->es2 ? gl.unmap2 : gl.unmap)(GL_PIXEL_PACK_BUFFER);
+  } else {
+    kept->size = 0;
+  }
+  gl.bind(GL_PIXEL_PACK_BUFFER, 0);
   return from != NULL;
+}
+
+// Java's windows (EglWindow.read), with the lock on the library held.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_gl_Gl_00024Native_readFrame(JNIEnv *env, jclass c, jlong proc, jobject to, jint w, jint h, jboolean swap, jboolean opaque) {
+  uint32_t *pixels = (*env)->GetDirectBufferAddress(env, to);
+  if (!pixels || w <= 0 || h <= 0 || (*env)->GetDirectBufferCapacity(env, to) < (jlong)w * h * 4) return JNI_FALSE;
+  return read_by_buffer((void *(*)(const char *))(uintptr_t)proc, w, h, swap, opaque ? 0xff000000u : 0, pixels) != 0;
 }
 #endif
 
@@ -1194,7 +1243,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   // An opaque view shows the pixels whatever alpha the app left in them.
   uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
 #ifdef INTEL_MAC
-  upright = ws->es3 && read_by_buffer(ws, as_bgra ? GL_BGRA_EXT : GL_RGBA, opaque);
+  upright = read_by_buffer((void *(*)(const char *))real.GetProcAddress, ws->w, ws->h, swap, opaque, (uint32_t *)ws->pixels);
 #endif
   if (!upright) real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
   if (ws->es3) {
@@ -1215,9 +1264,8 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
       bottom[x] = from_top;
     }
   }
-  if (swap && !as_bgra) {
-    uint32_t *p = (uint32_t *)ws->pixels;
-    for (size_t i = 0, n = (size_t)ws->w * ws->h; i < n; i++) p[i] = (p[i] & 0xff00ff00u) | ((p[i] >> 16) & 0xff) | ((p[i] & 0xff) << 16);
+  if (swap && !as_bgra && !upright) {
+    pixels_swap((uint32_t *)ws->pixels, (const uint32_t *)ws->pixels, (size_t)ws->w * ws->h, 0);
   }
   return 1;
 }

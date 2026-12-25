@@ -966,12 +966,17 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
 - Go libraries: their `%fs` reads become `%gs` reads as each first runs (`on_go_fault`), where macOS has a pthread key's value.
   Any other fault in Go's code goes to Go's own handler (`go_takes`), which makes a nil pointer a panic to recover from. Checked with a real Go library
   (`scripts/intel-native/gofixture.go`, built where there is a `go`).
-- A native window's frame is read back through an OpenGL buffer (`read_by_buffer`): `glReadPixels` into memory has the driver undo the texture's tiles
-  on the CPU. Flutter's animation page, three interleaved runs each, on a 2018 MacBook Pro: 78 to 98 fps on its Radeon, 87 to 94 on its Intel GPU
-  (`ANGLE_PREFERRED_DEVICE=intel`). Java's `EglWindow` gains nothing from it: a full-screen `GLSurfaceView` draws 117 either way.
-  `flutter-check.py`'s `pace` still fails there (70 to 117 fps from run to run): each frame waits for the GPU, which slows its clock under so light a load. A cleared
-  822x1782 texture copied to a buffer at that pace takes 5 ms, on the Radeon 15 ms for one in ten, of the 8.3 there are. Showing each frame one later
-  would hide it; not done, as in a window the app draws at the screen's 60.
+- Frames of OpenGL are read back through a buffer that the GPU fills (`read_by_buffer`, for native windows and Java's `EglWindow`): `glReadPixels` into
+  memory has the driver undo the texture's tiles, and ANGLE swap red and blue, a pixel at a time on the CPU. Each context keeps its buffer, as a new one's first
+  read takes 3 ms more on a Radeon. `pixels.h` turns the frame the right way up with AVX2. A full-screen `GLSurfaceView` with `--gles on` went from 51 to 98 fps on a 2018
+  MacBook Pro's Radeon, and from 86 to 52% of a core. (Without `--gles on` such an app draws with the stand-in: its frame rate says nothing.)
+- With two GPUs ANGLE (the launcher's `ANGLE_PREFERRED_DEVICE`) and AGSL (`best_device`) use Intel's: 119 fps there with 0.1 frames a second over 17 ms, on the
+  Radeon 98 with 13. A GPU slows its clock under so light a load, and one Radeon frame in ten then waits 15 ms, an empty one too. With a heavy
+  fragment shader: 45 fps on Intel's, 36 on the Radeon; with a lighter one 86 and 119. `APKSIM_GPU=discrete` takes the Radeon.
+- H.264: Intel's low-latency encoder does not write the colours into the stream, so the ordinary hardware one is used (`h264enc.m`). Pictures
+  smaller than about 640x480 are encoded in software, which has Baseline for Constrained Baseline and no constant bit rate.
+- `HwuiPatch` knows the Intel build of Robolectric's HWUI too, whose layouts are the same; `scripts/shadow-check.py` passes there.
+- `flutter-check.py`'s `pace` wants 120 fps without a window; in a window the app draws at the screen's 60.
 - A page is 4 KB (`A_PAGE`), 16 KB on Apple Silicon.
 - `setjmp` is `_setjmp`: Android's x86_64 `jmp_buf` is 88 bytes and macOS's `setjmp` writes 92. `x86_host_symbol` asks for `opendir$INODE64` before
   `opendir`, as programs do: the plain names are Mac OS X 10.4's, with other structs (`Libc.java` does the same).
