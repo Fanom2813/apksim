@@ -6,6 +6,17 @@
   <a href="https://apksim.dev/latest/"><img src="https://img.shields.io/badge/docs-apksim.dev-6750a4" alt="Documentation"></a>
 </p>
 
+> [!WARNING]
+> **This fork is a trial to support Intel Macs.** It follows [aglose/apksim](https://github.com/aglose/apksim), which
+> supports Apple Silicon Macs, and adds what Intel Macs need. It is experimental, and some apps may not run.
+>
+> - APKs with native libraries need `x86_64` versions of them. ARM-only APKs do not run.
+> - Flutter and React Native apps have not been tested on Intel yet. Flutter debug builds may not run.
+> - The rest of this page is the original project's: its Homebrew install, speeds and compatibility results are not for
+>   this fork. To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`.
+>
+> On an Apple Silicon Mac, use the [original project](https://github.com/aglose/apksim).
+
 **Run Android apps built with Jetpack Compose, React Native or Flutter on your Apple Silicon Mac.** Test your app in Linux CI or share a live browser preview with a teammate.
 
 apksim is an open-source Android simulator (Apache 2.0). It runs unmodified APKs in one process, with no emulator, VM or install step. On a warm launch, your app appears in a resizable Mac window in ~0.2–0.5 s and renders at up to 120 fps.
