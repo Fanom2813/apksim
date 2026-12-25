@@ -14,7 +14,7 @@
 #endif
 #include "elfloader.h"
 
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__APPLE__)
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -33,7 +33,9 @@
 #include <os/lock.h>
 #include <os/os_sync_wait_on_address.h>
 #endif
+#endif
 
+#ifdef __aarch64__
 // ---------------------------------------------------------------- a thread's block
 // What the code's thread pointer points at (tp). The offsets are the assembly's too.
 typedef struct {
@@ -405,9 +407,15 @@ int raw_ready(void) {
   return usable;
 }
 #endif
+#endif
 
 // ---------------------------------------------------------------- Linux system calls (macOS)
 #ifdef __APPLE__
+#ifdef __x86_64__
+// An Intel Mac has these calls too, by arm64's numbers: bionic_x86.c has linux_syscall there, which turns x86_64's into them.
+#define linux_syscall arm64_syscall
+long arm64_syscall(long n, long a, long b, long c, long d, long e, long f);
+#endif
 #include <sys/attr.h>
 #include <sys/types.h>
 

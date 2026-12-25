@@ -11,6 +11,9 @@
 #include "../jniclasses.h"
 #include "../jninames.h"
 
+#ifdef APKSIM_X86_SCAN
+void jt_alt_install(void);  // ../bionic_x86.c
+#endif
 static JavaVM *vm;
 static char search[1024];
 const char *elf_search_dir(void) { return search; }
@@ -100,6 +103,9 @@ static void install_class_lookup(JNIEnv *env, jclass cls) {
 }
 
 JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass c, jstring jpath, jstring jdir, jlong space) {
+#ifdef APKSIM_X86_SCAN
+  jt_alt_install();  // initializers run ELF code on this thread
+#endif
   if (!vm) {
     (*env)->GetJavaVM(env, &vm);
     install_class_lookup(env, c);

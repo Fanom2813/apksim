@@ -17,7 +17,7 @@ cc clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" \
 if [[ "$(uname -m)" != arm64 ]]; then
   ELF_FLAGS=(-DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN)
   ELF_BRIDGE=("$ROOT/native/linux/jnibridge_linux.c")
-  ELF_SYS=("$ROOT/native/bionic_x86.c")
+  ELF_SYS=("$ROOT/native/bionic_x86.c" "$ROOT/native/rawsyscalls.c")
 else
   ELF_FLAGS=()
   ELF_BRIDGE=("$ROOT/native/jnibridge.c")

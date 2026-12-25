@@ -956,7 +956,12 @@ rewriting a particular reference will succeed or whether a missing import will b
 The Apple Silicon loader and bionic shim also build for x86_64 macOS (`scripts/build-native.sh`, `-DAPKSIM_INTEL_JNI -DAPKSIM_X86_SCAN`).
 Android x86_64 code and macOS share the System V calling convention, so nothing is translated:
 - JNI is `native/linux/jnibridge_linux.c` (the JVM's own table), not `jnibridge.c`. `native/bionic_x86.c` has the
-  hooks arm64 keeps in `jnibridge.c`/`rawsyscalls.c` (the offline switch, the AAudio switch, `jt_alt_install`, `linux_syscall` by x86_64 number: gettid, futex, getrandom).
+  hooks arm64 keeps in `jnibridge.c`/`rawsyscalls.c` (the offline switch, the AAudio switch, `jt_alt_install`).
+- System calls through bionic's `syscall()` are `rawsyscalls.c`'s, as on Apple Silicon, the futexes that know their owner included: `linux_syscall`
+  (`bionic_x86.c`) turns x86_64's number into arm64's (`arm64_number`, from the NDK's two `unistd_64.h`) and calls `arm64_syscall`, that file's
+  `linux_syscall` by another name. The older calls arm64 does not have (`open`, `stat`, `poll`, `epoll_wait`, ...) become the newer ones.
+- A native stack overflow is reported on threads that native code starts and those that load a library. A Java thread that only calls native
+  methods has no alternate signal stack, as no trampoline is in between.
 - `bionic.c`'s variadic thunks build a System V `va_list` (register save area, `gp_offset`/`fp_offset`, overflow area) instead of AAPCS64's;
   `AVaList`, `va_gr` and `va_fp` hide the difference.
 - What Android x86_64 lays out or numbers differently from arm64 has its own branch: `struct stat` (144 bytes, `st_nlink` before `st_mode`),

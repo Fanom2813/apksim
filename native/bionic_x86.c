@@ -7,18 +7,18 @@
 #include "elfloader.h"
 #include <jni.h>
 #include <errno.h>
-#include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
 int bionic_errno_to_android(int host);
-enum { A_EINVAL = 22, A_ENOSYS = 38, A_EAGAIN = 11, A_ETIMEDOUT = 110 };
+enum { A_EINVAL = 22, A_ENOSYS = 38 };
 static long failed(void) { return -(long)bionic_errno_to_android(errno); }
 
 extern volatile int net_offline;  // bionic_net.c
@@ -33,45 +33,108 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv 
 void aaudio_set_enabled(int enabled);  // aaudio.c
 JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jclass c, jboolean on) { aaudio_set_enabled(on); }
 
-// An alternate signal stack for a stack overflow report is an arm64-only feature here.
-void jt_alt_install(void) {}
+// An alternate signal stack for this thread, so that native code that overflows its own is reported (issue 876), as
+// jnibridge.c gives one: with an unreadable page below, and freed with the thread. There each thread gets it at its first
+// call into ELF code, through the trampolines. Here Java calls such code directly, so the threads that have one are those
+// that load a library and those native code starts.
+enum { ALT_GUARD = 16384, ALT_SIZE = 256 * 1024 };  // HotSpot writes the crash report on it
+static pthread_key_t alt_key;
+static pthread_once_t alt_once = PTHREAD_ONCE_INIT;
+static int alt_key_ok;
+
+static void alt_free(void *p) {
+  stack_t off = {.ss_flags = SS_DISABLE};
+  sigaltstack(&off, NULL);
+  munmap(p, ALT_GUARD + ALT_SIZE);
+}
+
+static void alt_init(void) {
+  alt_key_ok = pthread_key_create(&alt_key, alt_free) == 0;
+  if (!alt_key_ok) return;
+  int sigs[] = {SIGSEGV, SIGBUS};
+  for (int i = 0; i < 2; i++) {
+    struct sigaction sa;
+    if (sigaction(sigs[i], NULL, &sa) || !(sa.sa_flags & SA_SIGINFO) || (sa.sa_flags & SA_ONSTACK)) continue;
+    sa.sa_flags |= SA_ONSTACK;
+    sigaction(sigs[i], &sa, NULL);
+  }
+}
+
+void jt_alt_install(void) {
+  pthread_once(&alt_once, alt_init);
+  stack_t cur;
+  if (!alt_key_ok || sigaltstack(NULL, &cur) || !(cur.ss_flags & SS_DISABLE)) return;
+  char *p = mmap(NULL, ALT_GUARD + ALT_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (p == MAP_FAILED) return;
+  mprotect(p, ALT_GUARD, PROT_NONE);
+  stack_t ss = {.ss_sp = p + ALT_GUARD, .ss_size = ALT_SIZE, .ss_flags = 0};
+  if (sigaltstack(&ss, NULL) || pthread_setspecific(alt_key, p)) alt_free(p);
+}
+
 // Go's own fault handling is not supported on Intel, so there is no handler to forward to.
 void raw_handler(int sig, void *handler, const void *caller) {}
 
-enum { FUTEX_WAIT = 0, FUTEX_WAKE = 1, FUTEX_CMD_MASK = 0x7f };
-static long futex(uint32_t *addr, int op, uint32_t value, const struct timespec *timeout) {
-  op &= FUTEX_CMD_MASK;
-  if (op == FUTEX_WAKE) {
-    if ((int)value < 1) return 0;
-    return (value == 1 ? os_sync_wake_by_address_any(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE)
-                       : os_sync_wake_by_address_all(addr, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE)) == 0;
-  }
-  if (op != FUTEX_WAIT) return -A_ENOSYS;
-  if (atomic_load((_Atomic uint32_t *)addr) != value) return -A_EAGAIN;
-  if (timeout && (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000)) return -A_EINVAL;
-  uint64_t ns = !timeout ? 0 : timeout->tv_sec > 1000000000 ? 1000000000000000000ull : (uint64_t)timeout->tv_sec * 1000000000ull + (uint64_t)timeout->tv_nsec;
-  if (timeout && !ns) return -A_ETIMEDOUT;
-  int r = timeout ? os_sync_wait_on_address_with_timeout(addr, value, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, ns)
-                  : os_sync_wait_on_address(addr, value, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE);
-  return r < 0 ? failed() : 0;  // a spurious return is allowed: callers check the word again
-}
+// arm64's number of each system call that both kernels have, by x86_64's. From the NDK's asm/unistd_64.h of the two.
+static const short arm64_number[] = {
+    [0] = 63, [1] = 64, [3] = 57, [5] = 80, [8] = 62, [9] = 222, [10] = 226, [11] = 215, [13] = 134, [14] = 135,
+    [16] = 29, [17] = 67, [18] = 68, [19] = 65, [20] = 66, [24] = 124, [25] = 216, [26] = 227, [27] = 232, [28] = 233,
+    [32] = 23, [35] = 101, [39] = 172, [40] = 71, [41] = 198, [42] = 203, [43] = 202, [44] = 206, [45] = 207, [46] = 211,
+    [47] = 212, [48] = 210, [49] = 200, [50] = 201, [51] = 204, [52] = 205, [53] = 199, [54] = 208, [55] = 209, [56] = 220,
+    [62] = 129, [63] = 160, [72] = 25, [73] = 32, [74] = 82, [75] = 83, [76] = 45, [77] = 46, [79] = 17, [80] = 49,
+    [81] = 50, [91] = 52, [93] = 55, [95] = 166, [96] = 169, [97] = 163, [98] = 165, [102] = 174, [104] = 176, [105] = 146,
+    [106] = 144, [107] = 175, [108] = 177, [110] = 173, [113] = 145, [114] = 143, [115] = 158, [116] = 159, [117] = 147,
+    [118] = 148, [119] = 149, [120] = 150, [121] = 155, [122] = 151, [123] = 152, [124] = 156, [127] = 136, [128] = 137,
+    [129] = 138, [131] = 132, [137] = 43, [138] = 44, [140] = 141, [141] = 140, [149] = 228, [150] = 229, [157] = 167,
+    [160] = 164, [162] = 81, [186] = 178, [188] = 5, [189] = 6, [190] = 7, [191] = 8, [192] = 9, [193] = 10, [194] = 11,
+    [195] = 12, [196] = 13, [197] = 14, [198] = 15, [199] = 16, [200] = 130, [202] = 98, [203] = 122, [204] = 123,
+    [217] = 61, [218] = 96, [221] = 223, [228] = 113, [229] = 114, [230] = 115, [231] = 94, [233] = 21, [234] = 131,
+    [257] = 56, [258] = 34, [260] = 54, [262] = 79, [263] = 35, [264] = 38, [265] = 37, [266] = 36, [267] = 78, [268] = 53,
+    [269] = 48, [271] = 73, [273] = 99, [280] = 88, [281] = 22, [285] = 47, [288] = 242, [289] = 74, [290] = 19, [291] = 20,
+    [292] = 24, [293] = 59, [295] = 69, [296] = 70, [297] = 240, [299] = 243, [302] = 261, [307] = 269, [309] = 168,
+    [310] = 270, [311] = 271, [316] = 276, [318] = 278, [434] = 434, [439] = 439,
+};
+long arm64_syscall(long n, long a, long b, long c, long d, long e, long f);  // rawsyscalls.c
 
-// A system call by x86_64 Linux's number: the few a C++ runtime and the common libraries make through syscall().
+// A system call by x86_64 Linux's number, for bionic's syscall().
 long linux_syscall(long n, long a, long b, long c, long d, long e, long f) {
-  switch (n) {
-    case 39: return getpid();
-    case 186: {  // gettid
-      uint64_t tid = 0;
-      pthread_threadid_np(NULL, &tid);
-      return (long)tid;
+  enum { CWD = -100, NOFOLLOW = 0x100, REMOVEDIR = 0x200 };  // Linux's AT_*
+  // The number is an int to the kernel. read is 0 on x86_64, and io_setup, which nothing has, on arm64.
+  n = (int)n;
+  if (n >= 0 && n < (long)(sizeof arm64_number / sizeof arm64_number[0]) && arm64_number[n]) return arm64_syscall(arm64_number[n], a, b, c, d, e, f);
+  switch (n) {  // the older calls, which arm64 has only with a folder's descriptor or flags
+    case 2: return arm64_syscall(56, CWD, a, b, c, 0, 0);                  // open
+    case 4: return arm64_syscall(79, CWD, a, b, 0, 0, 0);                  // stat
+    case 6: return arm64_syscall(79, CWD, a, b, NOFOLLOW, 0, 0);           // lstat
+    case 21: return arm64_syscall(48, CWD, a, b, 0, 0, 0);                 // access
+    case 22: return arm64_syscall(59, a, 0, 0, 0, 0, 0);                   // pipe
+    case 82: return arm64_syscall(38, CWD, a, CWD, b, 0, 0);               // rename
+    case 83: return arm64_syscall(34, CWD, a, b, 0, 0, 0);                 // mkdir
+    case 84: return arm64_syscall(35, CWD, a, REMOVEDIR, 0, 0, 0);         // rmdir
+    case 85: return arm64_syscall(56, CWD, a, 01 | 0100 | 01000, b, 0, 0);  // creat: O_WRONLY, O_CREAT, O_TRUNC
+    case 86: return arm64_syscall(37, CWD, a, CWD, b, 0, 0);               // link
+    case 87: return arm64_syscall(35, CWD, a, 0, 0, 0, 0);                 // unlink
+    case 88: return arm64_syscall(36, a, CWD, b, 0, 0, 0);                 // symlink
+    case 89: return arm64_syscall(78, CWD, a, b, c, 0, 0);                 // readlink
+    case 90: return arm64_syscall(53, CWD, a, b, 0, 0, 0);                 // chmod
+    case 92: return arm64_syscall(54, CWD, a, b, c, 0, 0);                 // chown
+    case 94: return arm64_syscall(54, CWD, a, b, c, NOFOLLOW, 0);          // lchown
+    case 111: return arm64_syscall(155, 0, 0, 0, 0, 0, 0);                 // getpgrp
+    case 213: return (int)a < 1 ? -A_EINVAL : arm64_syscall(20, 0, 0, 0, 0, 0, 0);  // epoll_create
+    case 232: return arm64_syscall(22, a, b, c, d, 0, 0);                  // epoll_wait
+    case 284: return arm64_syscall(19, a, 0, 0, 0, 0, 0);                  // eventfd
+    case 7: {  // poll
+      int r = ((int (*)(void *, unsigned long, int))bionic_lookup("poll"))((void *)a, (unsigned long)b, (int)c);
+      return r < 0 ? failed() : r;
     }
-    case 202: return futex((uint32_t *)a, (int)b, (uint32_t)c, (const struct timespec *)d);
-    case 318: {  // getrandom
-      if (getentropy((void *)a, (size_t)b > 256 ? 256 : (size_t)b)) return failed();
-      return (long)((size_t)b > 256 ? 256 : (size_t)b);
+    case 33: {  // dup2
+      int r = ((int (*)(int, int))bionic_lookup("dup2"))((int)a, (int)b);
+      return r < 0 ? failed() : r;
     }
-    case 231:  // exit_group
-      _exit((int)a & 255);
+    case 201: {  // time
+      time_t now = time(NULL);
+      if (a) *(int64_t *)a = now;
+      return now;
+    }
   }
   static _Atomic unsigned char said[512];
   if (n < 0 || n >= 512 || !atomic_exchange(&said[n], 1))
