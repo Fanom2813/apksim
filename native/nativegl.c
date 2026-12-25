@@ -1185,7 +1185,8 @@ static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, u
   const uint32_t *from = (kept->es2 ? gl.map2 : gl.map)(GL_PIXEL_PACK_BUFFER, 0, (intptr_t)size, MAP_READ_BIT);
   if (from) {
     for (int y = 0; y < h; y++)
-      (swap && !kept->bgra ? pixels_swap : pixels_copy)(to + (size_t)w * (h - 1 - y), from + (size_t)w * y, (size_t)w, opaque);
+      (swap && !kept->bgra ? pixels_swap : pixels_stream)(to + (size_t)w * (h - 1 - y), from + (size_t)w * y, (size_t)w, opaque);
+    pixels_streamed();
     (kept->es2 ? gl.unmap2 : gl.unmap)(GL_PIXEL_PACK_BUFFER);
   } else {
     kept->size = 0;

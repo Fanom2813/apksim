@@ -89,6 +89,10 @@ static int outerH(void) { return skinOn ? skinOuterH : devH; }
 static CADisplayLink *vsyncLink;
 static double vsyncTarget, vsyncPeriod, vsyncSeen, lastFrameVsync;  // seconds, CACurrentMediaTime's clock
 static long vsyncCommits;
+// The link is paused once nobody asked for a vsync and no frame came for a second: 60 or 120 wake-ups a second were half of
+// what a still window cost. The next one to ask starts it again, and until it is back is told the vsyncs it left off at.
+static double vsyncAsked, vsyncResumed;
+static bool vsyncPaused;
 static long vsShown, vsRepeated, vsReplaced, vsPendingRepeats;
 static volatile int closeHides;  // SimWindow.closeHides: the close button hides the window (a viewer is attached)
 static AVAssetWriter *recWriter;  // screen recording, below
@@ -463,6 +467,7 @@ static void buildMenus(NSMenu *bar) {
     } else {
       vsPendingRepeats = 0;
     }
+    if (link.timestamp - fmax(vsyncAsked, lastFrameVsync) > 1) vsyncPaused = link.paused = YES;
   }
 }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -905,7 +910,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
   size_t stride = IOSurfaceGetBytesPerRow(s);
   size_t row = devW * 4;
 #ifdef __x86_64__
-  for (int y = 0; y < devH; y++) pixels_stream((uint32_t *)(dst + y * stride), (const uint32_t *)(src + y * row), devW);  // the GPU reads it
+  for (int y = 0; y < devH; y++) pixels_stream((uint32_t *)(dst + y * stride), (const uint32_t *)(src + y * row), devW, 0);  // the GPU reads it
   pixels_streamed();
 #else
   if (stride == row) {
@@ -2634,29 +2639,36 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_SimWindow_nativeDisplayInfo(JNIEnv *en
   return (*env)->NewStringUTF(env, out);
 }
 
+// Whether vsyncs arrive, or are about to again. With the lock.
+static bool vsyncLive(double now) {
+  return vsyncPeriod > 0 && (now - vsyncSeen <= 4 * vsyncPeriod + 0.004 || now - vsyncResumed < 0.1);
+}
+
 // Nanoseconds until the display's next vsync, or -1 when the display link is not running (window hidden, minimised
 // or fully covered: macOS then stops it), so the caller falls back to its own clock.
 JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeUntilVsync(JNIEnv *env, jclass c) {
-  double target, period, seen, now = CACurrentMediaTime();
+  double target, period, now = CACurrentMediaTime();
+  bool live, resume;
   @synchronized([SimView class]) {
+    vsyncAsked = now;
+    resume = vsyncPaused;
+    if (resume) vsyncPaused = false, vsyncResumed = now;
     target = vsyncTarget;
     period = vsyncPeriod;
-    seen = vsyncSeen;
+    live = vsyncLive(now);
   }
-  if (period <= 0 || now - seen > 4 * period + 0.004) return -1;
-  while (target < now) target += period;
+  if (resume) dispatch_async(dispatch_get_main_queue(), ^{ vsyncLink.paused = NO; });
+  if (!live) return -1;
+  if (target < now) target += ceil((now - target) / period) * period;
   return (jlong)((target - now) * 1e9);
 }
 
 // The display's refresh period in nanoseconds while its vsyncs arrive (as nativeUntilVsync), else -1.
 JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeVsyncPeriod(JNIEnv *env, jclass c) {
-  double period, seen, now = CACurrentMediaTime();
+  double now = CACurrentMediaTime();
   @synchronized([SimView class]) {
-    period = vsyncPeriod;
-    seen = vsyncSeen;
+    return vsyncPaused || vsyncLive(now) ? (jlong)(vsyncPeriod * 1e9) : -1;
   }
-  if (period <= 0 || now - seen > 4 * period + 0.004) return -1;
-  return (jlong)(period * 1e9);
 }
 
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeSetCloseHides(JNIEnv *env, jclass c, jboolean on) { closeHides = on; }

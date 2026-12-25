@@ -53,6 +53,9 @@ final class SlotDevice {
   /** What the settings file holds. */
   private static Map<String, String> saved;
   private static long nextCheck;
+  // The settings' {@link #stamp} at the last check that left nothing to write. Host's thread only.
+  private static boolean checked;
+  private static int checkedStamp;
 
   private SlotDevice() {}
 
@@ -97,6 +100,7 @@ final class SlotDevice {
     applySeeds(app, restarted);
     dir = d;
     saved = stored;
+    checked = false;
     flush();
     // Ctrl-C or SIGTERM on a cold launch, or the app's System.exit, end the JVM past every other flush: a value set
     // within the last 250 ms would be lost. A no-op once close() has run, so never the reset's defaults.
@@ -341,7 +345,15 @@ final class SlotDevice {
     long now = System.nanoTime();
     if (now - nextCheck < 0) return;
     nextCheck = now + CHECK_NANOS;
-    flushSettings();
+    int stamp;
+    try {
+      stamp = stamp();
+    } catch (RuntimeException e) {
+      return;  // as in flushSettings
+    }
+    if (checked && stamp == checkedStamp && !LazyBinderServices.healthInitialized()) return;
+    checked = flushSettings();
+    checkedStamp = stamp;
   }
 
   /** Writes CookieManager's cookies, once the app has any use for them (ShadowSimCookieManager). */
@@ -358,21 +370,23 @@ final class SlotDevice {
    * Writes the settings if they changed. On the way out too (Host.exit, the launch's client hanging up); nothing once
    * close() has run (before Robolectric's reset after Host.run, which puts the defaults back).
    */
-  private static synchronized void flushSettings() {
+  private static synchronized boolean flushSettings() {
     if (LazyBinderServices.healthInitialized()) dev.apksim.health.Health.flush();  // Health Connect's records, kept beside these (health.store)
-    if (dir == null) return;
+    if (dir == null) return false;
     Map<String, String> now;
     try {
       now = changed(snapshot());
     } catch (RuntimeException e) {
-      return;  // a write on another thread meanwhile: the next check reads it again
+      return false;  // a write on another thread meanwhile: the next check reads it again
     }
-    if (now.equals(saved)) return;
+    if (now.equals(saved)) return true;
     try {
       write(dir.resolve(SETTINGS), now);
       saved = now;
+      return true;
     } catch (IOException e) {
       System.err.println("[apksim] could not save settings: " + e);
+      return false;
     }
   }
 
@@ -391,6 +405,16 @@ final class SlotDevice {
   @SuppressWarnings("unchecked")
   static Table<Integer, String, Optional<Object>> system() {
     return (Table<Integer, String, Optional<Object>>) ReflectionHelpers.getStaticField(ShadowSettings.ShadowSystem.class, "settingsByUser");
+  }
+
+  /** The settings in a number, without the strings and the sorted map of a {@link #snapshot}: a check four times a second. */
+  private static int stamp() {
+    Table<Integer, String, Optional<Object>> sys = system();
+    int h;
+    synchronized (sys) {
+      h = sys.hashCode();
+    }
+    return (h * 31 + global().hashCode()) * 31 + secure().hashCode();
   }
 
   /** Every setting as "global/KEY", "secure/KEY", "system/KEY" (user 0) or "system@USER/KEY"; null for a deleted one. */

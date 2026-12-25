@@ -32,22 +32,17 @@ __attribute__((target("avx2"))) static inline void pixels_swap_avx2(uint32_t *to
   }
   pixels_swap_plain(to + i, from + i, n - i, or);
 }
-// For memory that nobody on the CPU reads next: written past the caches, which are then not filled with it first. End a run
-// of these with pixels_streamed().
-__attribute__((target("avx2"))) static inline void pixels_stream_avx2(uint32_t *to, const uint32_t *from, size_t n) {
+// pixels_copy for a whole frame's rows: written past the caches, which are then not filled with the old frame first. End
+// them with pixels_streamed().
+__attribute__((target("avx2"))) static inline void pixels_stream_avx2(uint32_t *to, const uint32_t *from, size_t n, uint32_t or) {
+  __m256i all = _mm256_set1_epi32((int)or);
   size_t i = 0;
-  for (; i < n && ((uintptr_t)(to + i) & 31); i++) to[i] = from[i];
-  for (; i + 32 <= n; i += 32) {
-    const __m256i *f = (const __m256i *)(from + i);
-    __m256i a = _mm256_loadu_si256(f), b = _mm256_loadu_si256(f + 1), c = _mm256_loadu_si256(f + 2), d = _mm256_loadu_si256(f + 3);
-    __m256i *t = (__m256i *)(to + i);
-    _mm256_stream_si256(t, a), _mm256_stream_si256(t + 1, b), _mm256_stream_si256(t + 2, c), _mm256_stream_si256(t + 3, d);
-  }
-  for (; i < n; i++) to[i] = from[i];
+  for (; i < n && ((uintptr_t)(to + i) & 31); i++) to[i] = from[i] | or;
+  for (; i + 8 <= n; i += 8) _mm256_stream_si256((__m256i *)(to + i), _mm256_or_si256(_mm256_loadu_si256((const __m256i *)(from + i)), all));
+  pixels_copy_plain(to + i, from + i, n - i, or);
 }
-static inline void pixels_stream(uint32_t *to, const uint32_t *from, size_t n) {
-  if (__builtin_cpu_supports("avx2")) pixels_stream_avx2(to, from, n);
-  else __builtin_memcpy(to, from, n * 4);
+static inline void pixels_stream(uint32_t *to, const uint32_t *from, size_t n, uint32_t or) {
+  (__builtin_cpu_supports("avx2") ? pixels_stream_avx2 : pixels_copy_plain)(to, from, n, or);
 }
 static inline void pixels_streamed(void) { _mm_sfence(); }
 static inline void pixels_copy(uint32_t *to, const uint32_t *from, size_t n, uint32_t or) {

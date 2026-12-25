@@ -1169,7 +1169,9 @@ public class Host {
     long hz = effectiveGridHz();
     // A timed drag wants a frame at every vsync (its next move), whether or not the app asked for one yet.
     boolean wanted = vsyncWanted() || drag != null && !OFF_VSYNC_FRAMES;
+    boolean slowDisplay = false;
     if (followsDisplay() && wanted && SimWindow.untilVsync() >= 0) {
+      slowDisplay = SimWindow.vsyncPeriodNanos() > 10_000_000L;
       // Just after the vsync, so the frame is ready well before the next one, where the screen shows it.
       long now = System.nanoTime();
       // One that came during a turn begun before it has not had its frame: the next turn, at once, runs it.
@@ -1200,7 +1202,8 @@ public class Host {
     }
     if (!wanted && quiet && idleWait(clockSynced)) return;
     if (wait > 50_000L && wakeCount.get() == turnWakes && (heldQuery != null || Control.QUEUE.isEmpty())) {
-      if (wanted && hz >= 120) parkPrecisely(System.nanoTime() + wait);
+      // At 60 Hz a frame has 16.7 ms: one that starts part of a millisecond late is still in time, and nothing spins.
+      if (wanted && hz >= 120 && !slowDisplay) parkPrecisely(System.nanoTime() + wait);
       else LockSupport.parkNanos(wait);
     }
   }
