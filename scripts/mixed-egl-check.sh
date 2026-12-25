@@ -8,7 +8,8 @@ sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
 tools="$sdk/build-tools/36.0.0"
 android="$sdk/platforms/android-35/android.jar"
 ndk=${ANDROID_NDK_HOME:-$sdk/ndk/27.1.12297006}
-cc="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android28-clang"
+if [[ "$(uname -m)" == x86_64 ]]; then abi=x86_64 target=x86_64; else abi=arm64-v8a target=aarch64; fi  # this Mac's
+cc="$ndk/toolchains/llvm/prebuilt/darwin-x86_64/bin/$target-linux-android28-clang"
 if [[ ! -x "$cc" || ! -f "$android" || ! -x "$tools/d8" ]]; then
   echo "SKIP: mixed EGL needs the Mac Android NDK, platform 35 and build-tools 36.0.0"
   exit 0
@@ -21,7 +22,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 export APKSIM_HOME="$(pwd -P)/state" APKSIM_STANDBY=0 APKSIM_NO_PIN=1 APKSIM_NO_TRAIN=1 APKSIM_APK_AOT=0
-mkdir -p "$APKSIM_HOME" lib/arm64-v8a
+mkdir -p "$APKSIM_HOME" lib/$abi
 cat > AndroidManifest.xml <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.mixed">
   <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
@@ -108,11 +109,11 @@ JNIEXPORT jstring JNICALL Java_test_mixed_Probe_draw(JNIEnv *env, jclass cls, jl
   return (*env)->NewStringUTF(env, "ok");
 }
 C
-"$cc" -shared -fPIC -Wl,-z,max-page-size=16384 probe.c -lEGL -lGLESv2 -o lib/arm64-v8a/libmixed.so
+"$cc" -shared -fPIC -Wl,-z,max-page-size=16384 probe.c -lEGL -lGLESv2 -o lib/$abi/libmixed.so
 "$JDK/bin/javac" --release 8 -Xlint:-options -cp "$android" -d . Probe.java
 JAVA_HOME="$JDK" "$tools/d8" --min-api 28 --lib "$android" test/mixed/Probe.class
 "$tools/aapt2" link -I "$android" --manifest AndroidManifest.xml -o probe.apk
-zip -q probe.apk classes.dex lib/arm64-v8a/libmixed.so
+zip -q probe.apk classes.dex lib/$abi/libmixed.so
 for mode in default on off; do
   args=(--headless --exit-after-first-frame)
   if [[ "$mode" != default ]]; then args+=(--gles "$mode"); fi

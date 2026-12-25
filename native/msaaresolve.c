@@ -17,7 +17,7 @@
 // A renderbuffer deleted while attached to a framebuffer that was not bound is not attached again; if a new one has got its
 // name, that one is.
 // docs/internals/rendering.md "The emulator's ANGLE".
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef __APPLE__
 #include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>

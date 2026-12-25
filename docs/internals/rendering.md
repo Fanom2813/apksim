@@ -248,7 +248,7 @@ the view stays blank. With real GL, ANGLE or Mesa draws and the view shows it (n
 
 ### The emulator's ANGLE
 
-`native/msaaresolve.c` (Apple Silicon Macs; issue 1141: Rive's views stayed blank) works around two bugs of the ANGLE that the Android
+`native/msaaresolve.c` (Macs; issue 1141: Rive's views stayed blank) works around two bugs of the ANGLE that the Android
 SDK's emulator ships (2.1.1, git hash fbf66f49c7cc, in 37.1.11, 37.3.10 and the beta 37.4.5). Seen in the Metal passes it makes and in the pixels; its source at that hash is not public:
 - *After an invalidate* the next render pass does not store the attachments that were named: what is drawn is gone for a resolve, for a
   draw that samples the texture and, for depth, for the depth test of a later pass, multisampled or not (`glReadPixels` still had the colour). So `glInvalidateFramebuffer`,

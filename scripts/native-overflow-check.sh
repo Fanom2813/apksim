@@ -12,6 +12,7 @@ APP="${1:-$OUTS/debug/app-debug.apk}" TEST="${2:-$OUTS/androidTest/debug/app-deb
 LOG="$(mktemp -d)"
 trap 'rm -rf "$LOG"' EXIT
 fail=0
+abi=arm64-v8a; [[ "$(uname -m)" == x86_64 ]] && abi=x86_64
 for where in java native; do
   # In a shell of its own, which reports the abort (the JVM ends a fatal error with one) into the log, not here.
   bash -c '"$@"; echo "status $?"' _ "$ROOT/apksim" --instrument "$TEST" \
@@ -19,7 +20,7 @@ for where in java native; do
     >"$LOG/$where.log" 2>&1
   status="$(sed -n 's/^status //p' "$LOG/$where.log" | tail -1)"
   line="$(grep -m1 '^\[apksim\] exit ' "$LOG/$where.log")"
-  if [[ $status == 134 && "$line" == "[apksim] exit 134: native crash: stack overflow (SIG"*") in lib/arm64-v8a/libloaderfixture.so"* ]]; then
+  if [[ $status == 134 && "$line" == "[apksim] exit 134: native crash: stack overflow (SIG"*") in lib/$abi/libloaderfixture.so"* ]]; then
     echo "ok: $where thread: $line"
   else
     echo "FAILED: $where thread: status $status, ${line:-no exit line}"

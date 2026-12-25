@@ -4,7 +4,7 @@
 #   testapks/flutter-fixture/build.sh [release|debug|all]
 #   FLUTTER_SDK_ROOT=DIR uses the SDK in DIR/VERSION (worktrees can share one).
 #     release  flutter-fixture-arm64-v8a-release.apk and flutter-fixture-x86_64-release.apk (AOT)
-#     debug    flutter-fixture-arm64-v8a-debug.apk (kernel and the Dart JIT)
+#     debug    flutter-fixture-arm64-v8a-debug.apk and flutter-fixture-x86_64-debug.apk (kernel and the Dart JIT)
 # The SDK is Google's archive, checked against the SHA-256 below and unpacked under FLUTTER_SDK_ROOT (default
 # work/flutter-sdk). Flutter's settings, pub's and Gradle's caches stay in that folder too: HOME is moved there for the
 # build, so nothing is written to the user's. Analytics are off. Needs an Android SDK with platform 36, build tools and an
@@ -82,7 +82,8 @@ if [ "$WHAT" != debug ]; then
   cp "$APKS/app-x86_64-release.apk" "$OUT/flutter-fixture-x86_64-release.apk"
 fi
 if [ "$WHAT" != release ]; then
-  flutter build apk --debug --no-pub --split-per-abi --target-platform android-arm64
+  flutter build apk --debug --no-pub --split-per-abi --target-platform android-arm64,android-x64
   cp "$APKS/app-arm64-v8a-debug.apk" "$OUT/flutter-fixture-arm64-v8a-debug.apk"
+  cp "$APKS/app-x86_64-debug.apk" "$OUT/flutter-fixture-x86_64-debug.apk"
 fi
 (cd "$OUT" && ls -l ./*.apk && sha256 ./*.apk)

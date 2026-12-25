@@ -1,29 +1,129 @@
 name: Intel Mac apps
-# Builds the Intel runtime and launches real APKs headless, to see which run. Run it by hand.
+# Builds the Intel runtime once, then runs what needs a whole app on it, each part on a Mac of its own: upstream's
+# native checks, its Flutter fixture (release and debug) and real APKs. Run it by hand; nothing here blocks a push.
 on:
   workflow_dispatch:
     inputs:
+      parts:
+        description: 'Parts to run: native flutter-release flutter-debug apps'
+        default: 'native flutter-release flutter-debug apps'
       releases:
         description: 'GitHub release APKs to try, "owner/repo[@tag]:glob" separated by spaces'
-        default: 'egoist/lorca@mobile-v1.0.14:*.apk egoist/MaskOn:*.apk'
-        required: true
+        default: ''
+      apks:
+        description: 'Other APKs, "URL#SHA256" separated by spaces (default: two React Native and two Flutter apps)'
+        default: >-
+          https://f-droid.org/repo/dev.mateusznowak.demodulate_100223.apk#62f749281e40de0fc42fa28ab39ed9f70205e40005f704df97bca992d09500b8
+          https://f-droid.org/repo/org.jitsi.meet_26000004.apk#72aab4912b08431a2340fc1fb1f181be3a07e8b7ac607e0bb9e4c3814c2e4248
+          https://f-droid.org/repo/org.localsend.localsend_app_641.apk#93e30ddbf84121ad2048c5a61763f2b37738f593699a9f0cf39a8404177aa05b
+          https://f-droid.org/repo/com.tu.expense.manager_521.apk#8817dad2bf6aa60b0b84f26f30499a4a15f71275a6dac32168fdea734b616b2b
       seconds:
         description: 'Seconds to let each app run'
         default: '25'
 permissions:
   contents: read
 jobs:
-  apps:
+  # The Flutter fixture needs a Flutter SDK that upstream pins for x86_64 Linux and Apple Silicon only.
+  flutter-apk:
+    if: contains(inputs.parts, 'flutter')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: work/flutter-fixture
+          key: intel-flutter-fixture-v1-${{ hashFiles('testapks/flutter-fixture/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          FLUTTER_SDK_ROOT: ${{ runner.temp }}/flutter-sdk
+        run: JAVA_HOME="$JAVA_HOME_17_X64" testapks/flutter-fixture/build.sh all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter-fixture
+          path: work/flutter-fixture/*x86_64*.apk
+          if-no-files-found: error
+          retention-days: 3
+  runtime:
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: test "$(uname -m)" = x86_64
       - run: scripts/setup.sh --no-train
+      - name: Test APK
+        run: |
+          source scripts/jdk.sh
+          cd testapks/composeapp && JAVA_HOME="$JDK" ./gradlew -q :app:assembleDebugAndroidTest
+      - name: Startup cache (launches are slow without it, not wrong)
+        timeout-minutes: 10
+        continue-on-error: true
+        run: scripts/train.sh --headless
+      - run: tar -cf "$RUNNER_TEMP/runtime.tar" work testapks/composeapp/app/build/outputs/apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: ${{ runner.temp }}/runtime.tar
+          compression-level: 1
+          retention-days: 3
+  check:
+    needs: [runtime, flutter-apk]
+    if: ${{ !cancelled() && needs.runtime.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [native, flutter-release, flutter-debug, apps]
+    name: ${{ matrix.part }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      PART: ${{ matrix.part }}
+      WANTED: ${{ contains(inputs.parts, matrix.part) && (!startsWith(matrix.part, 'flutter') || needs.flutter-apk.result == 'success') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: env.WANTED == 'true'
+        with:
+          name: runtime
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: env.WANTED == 'true' && startsWith(matrix.part, 'flutter')
+        with:
+          name: flutter-fixture
+          path: work/flutter-fixture
+      # ANGLE, as a developer's Mac has it: with the Android SDK's emulator, whose licence the runner's image has accepted.
+      - name: Runtime and the emulator's OpenGL ES library
+        if: env.WANTED == 'true'
+        run: |
+          tar -xf "$RUNNER_TEMP/runtime.tar" && rm "$RUNNER_TEMP/runtime.tar"
+          if [[ ! -f "$ANDROID_HOME/emulator/lib64/gles_angle/libGLESv2.dylib" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator > /dev/null
+          fi
+          ./apksim gles status
+          system_profiler SPDisplaysDataType | sed -n 1,20p
+          source scripts/jdk.sh; echo "JAVA_HOME=$JDK" >> "$GITHUB_ENV"; echo "$JDK/bin" >> "$GITHUB_PATH"
+          mkdir -p results
+      - name: Native checks
+        if: env.WANTED == 'true' && matrix.part == 'native'
+        run: |
+          fail=0
+          check() { local n="$1"; shift; echo "::group::$n"; "$@" 2>&1 | tee "results/$n.log"; local rc=${PIPESTATUS[0]}; echo "::endgroup::"; echo "$n: exit $rc" | tee -a results/summary.txt; [[ $rc == 0 ]] || fail=1; }
+          check nativeactivity python3 scripts/nativeactivity-check.py
+          check native-gl python3 scripts/native-gl-check.py --require
+          NATIVE_CHECK_OUT="$PWD/results/native-check" check native-loader scripts/native-loader-check.sh
+          exit $fail
+      - name: Flutter fixture
+        if: env.WANTED == 'true' && startsWith(matrix.part, 'flutter')
+        run: |
+          set -o pipefail
+          python3 scripts/flutter-check.py "work/flutter-fixture/flutter-fixture-x86_64-${PART#flutter-}.apk" --out results/flutter | tee results/summary.txt
       - name: Download the APKs
+        if: env.WANTED == 'true' && matrix.part == 'apps'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASES: ${{ inputs.releases }}
+          APKS: ${{ inputs.apks }}
         run: |
           mkdir -p "$RUNNER_TEMP/apks"
           for spec in $RELEASES; do
@@ -33,23 +133,34 @@ jobs:
             mkdir -p "$RUNNER_TEMP/apks/$name"
             gh release download $tag -R "$repo" -p "$glob" -D "$RUNNER_TEMP/apks/$name" --clobber || echo "no APK for $spec"
           done
+          for spec in $APKS; do
+            url="${spec%%#*}" sha="${spec##*#}" file="$(basename "${spec%%#*}")"
+            mkdir -p "$RUNNER_TEMP/apks/${file%.apk}"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/apks/${file%.apk}/$file" "$url" || { echo "no APK at $url"; continue; }
+            echo "$sha  $RUNNER_TEMP/apks/${file%.apk}/$file" | shasum -a 256 -c -
+          done
       # The APKs are untrusted code: this step has no token.
       - name: Launch each APK
+        if: env.WANTED == 'true' && matrix.part == 'apps'
         env:
           SECONDS_TO_RUN: ${{ inputs.seconds }}
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/results"
           for dir in "$RUNNER_TEMP"/apks/*/; do
             name="$(basename "$dir")"
             for apk in "$dir"*.apk; do
               [[ -f "$apk" ]] || continue
               echo "::group::$name $(basename "$apk")"
-              scripts/intel-app-check.sh "$apk" "$GITHUB_WORKSPACE/results/$name" "$SECONDS_TO_RUN" || true
+              scripts/intel-app-check.sh "$apk" "$PWD/results/$name" "$SECONDS_TO_RUN" | tee "results/$name.txt" || true
               echo "::endgroup::"
+              echo "$name: $(grep -m1 -E '^(RUNNING|EXITED)' "results/$name.txt")" | tee -a results/summary.txt
             done
           done
+          ! grep -q EXITED results/summary.txt
+      - if: always() && env.WANTED == 'true'
+        run: '{ echo "### $PART"; echo "~~~"; cat results/summary.txt; echo "~~~"; } >> "$GITHUB_STEP_SUMMARY"'
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.WANTED == 'true'
         with:
-          name: app-results
+          name: results-${{ matrix.part }}
           path: results
+          retention-days: 14

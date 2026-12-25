@@ -227,10 +227,10 @@ const unsigned char *externaltex_string(unsigned name, const unsigned char *s);
 void *externaltex_context(void *egl, void *share);
 void *externaltex_display_end(void);     // the display ends, and its contexts with it: under gles_lock. What it returns is for
 void externaltex_images_free(void *all);  // this, which calls Java: not under it
-// msaaresolve.c (macOS on arm64): what takes the place of the library's function of that name, or NULL. It works around what
+// msaaresolve.c (macOS): what takes the place of the library's function of that name, or NULL. It works around what
 // the emulator's ANGLE does to multisampled and invalidated framebuffers. Any thread may ask, without gles_lock: it only
 // writes the same pointers each time. The function it gives is called with the lock held, as the library's is.
-#if defined(__APPLE__) && defined(__aarch64__)
+#ifdef __APPLE__
 void *msaaresolve_function(const char *name);
 #else
 static inline void *msaaresolve_function(const char *name) { (void)name; return NULL; }

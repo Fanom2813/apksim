@@ -234,7 +234,7 @@ def launches(tmp, apk, angle):
     code, out, last = launch("its native EGL", "--activity", ".NativeSurfaceActivity", app=TESTAPP)
     lines = [l for l in out.splitlines() if "libeglfixture.so draws with OpenGL ES" in l]
     check("a library of any app that lacks it has a line of its own", len(lines) == 1 and lines[0].endswith("run: apksim gles install"), out)
-    for how, end in (("crash", "native crash: SIGSEGV in lib/arm64-v8a/libgapsgles.so+0x"), ("abort", "native abort"), ("lookup", "native abort")):
+    for how, end in (("crash", f"native crash: SIGSEGV in lib/{'x86_64' if os.uname().machine == 'x86_64' else 'arm64-v8a'}/libgapsgles.so+0x"), ("abort", "native abort"), ("lookup", "native abort")):
         for why, says, more in (("no library", "and this Mac has no library for it (ANGLE). To get it, run: apksim gles install", {}),
                                 ("one that does not load", f"and the library for it in {broken} cannot be used: ", {"APKSIM_GLES_DIR": str(broken)})):
             code, out, last = launch(how, "--feature", f"gapsfixture.gles-{how}", app=GAPS, **more)
