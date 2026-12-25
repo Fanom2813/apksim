@@ -12,6 +12,7 @@
 #include <jni.h>
 #include <pthread.h>
 #import "canvas.h"
+#include "pixels.h"
 
 enum { EV_DOWN = 0, EV_UP = 1, EV_MOVE = 2, EV_WHEEL = 3, EV_BACK = 4, EV_CLOSE = 5, EV_CHAR = 6, EV_KEY = 7, EV_COMMAND = 8,
        EV_TOUCH2_CENTRE = 9, EV_TOUCH2_DOWN = 10, EV_TOUCH2_MOVE = 11, EV_TOUCH2_UP = 12, EV_RESIZE = 13 };
@@ -903,11 +904,16 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
   uint8_t *dst = IOSurfaceGetBaseAddress(s);
   size_t stride = IOSurfaceGetBytesPerRow(s);
   size_t row = devW * 4;
+#ifdef __x86_64__
+  for (int y = 0; y < devH; y++) pixels_stream((uint32_t *)(dst + y * stride), (const uint32_t *)(src + y * row), devW);  // the GPU reads it
+  pixels_streamed();
+#else
   if (stride == row) {
     memcpy(dst, src, row * devH);
   } else {
     for (int y = 0; y < devH; y++) memcpy(dst + y * stride, src + y * row, row);
   }
+#endif
   IOSurfaceUnlock(s, 0, NULL);
   if (recWriter) recordFrame(s);
   onMain(^{
