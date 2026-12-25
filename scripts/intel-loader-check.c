@@ -13,6 +13,12 @@ void *missing_stub(const char *name) {
 
 int bionic_host_has(const char *name) { return 0; }
 int aaudio_enabled(void) { return 0; }
+// The library draws nothing: no OpenGL ES import is the GLES library's here.
+int nativegl_available(void) { return 0; }
+int nativegl_binds(const char *name) { return 0; }
+int nativegl_load(void) { return 0; }
+const char *nativegl_problem(void) { return ""; }
+void *gles_symbol(const char *name) { return NULL; }
 static int no_atfork(void (*a)(void), void (*b)(void), void (*c)(void), void *d) { return -1; }
 extern int __cxa_atexit(void (*)(void *), void *, void *);
 extern void __cxa_finalize(void *);

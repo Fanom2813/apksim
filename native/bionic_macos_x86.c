@@ -31,6 +31,20 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv 
 int aaudio_enabled(void) { return 0; }
 JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jclass cls, jboolean on) {}
 
+// Nor native EGL (scripts/intel-jni/README.md): nativegl.c is linked for jnigraphics.c, and its functions are never found.
+void *gles_symbol(const char *name) { return NULL; }
+void crash_note_gles(const char *problem) {}
+
+// ASharedMemory is not in this backend, so its folder is not used.
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetScratch(JNIEnv *env, jclass cls, jstring scratch) {}
+
+// No library can import __android_log_*, so there is never a line. AdbLog's thread asks again at once when await
+// returns, so it does not.
+JNIEXPORT jbyteArray JNICALL Java_dev_apksim_ElfLoader_nativeTakeLog(JNIEnv *env, jclass cls) { return NULL; }
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeAwaitLog(JNIEnv *env, jclass cls) {
+  for (;;) pause();
+}
+
 extern int __cxa_atexit(void (*)(void *), void *, void *);
 extern void __cxa_finalize(void *);
 static int unsupported_atfork(void (*a)(void), void (*b)(void), void (*c)(void), void *d) {
