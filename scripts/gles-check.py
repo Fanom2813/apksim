@@ -70,7 +70,7 @@ def installer(tmp):
         for pattern, value in ((r"^URL=.*$", f"URL={at}/package.zip"), (r"^LICENCES=.*$", f"LICENCES={at}/repository.xml"),
                                (r'^FILES="[^"]*"$', 'FILES="' + "\n".join(pins) + '"')):
             text, n = re.subn(pattern, value, text, flags=re.M)
-            assert n == 1, pattern
+            assert n == (1 if "LICENCES" in pattern else 2), pattern  # a package and its files for each kind of Mac
         path = sources / name
         path.write_text(text)
         path.chmod(0o755)

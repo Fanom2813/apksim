@@ -8,7 +8,7 @@ out="${2:?new absolute output folder}"
 mkdir "$out"
 mkdir "$out/engine"
 cp -p "$here/../../apksim" "$base/"{demo.apk,LICENSE,NOTICE,THIRD-PARTY-NOTICES.md} "$out/engine/"
-cp -Rc "$base/"{work,scripts} "$out/engine/" || cp -R "$base/"{work,scripts} "$out/engine/"
+/bin/cp -Rc "$base/"{work,scripts} "$out/engine/" || cp -R "$base/"{work,scripts} "$out/engine/"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
