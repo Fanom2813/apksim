@@ -58,6 +58,9 @@ static int start_thread(pthread_t *thread, const void *attrs, void *(*start)(voi
   return pthread_create(thread, NULL, start, arg);
 }
 
+// Libraries come through Java here, one by one, each checked. Native code that asks for one itself gets none.
+static void *no_dlopen(const char *path, int flags) { return NULL; }
+
 static int property_get(const char *key, char *value) {
   if (!value) return 0;
   // The framework in this build is API 37 (Host.java).
@@ -93,6 +96,7 @@ void *counter_lookup(const char *name) {
 
 void *bionic_lookup(const char *name) {
   if (!strcmp(name, "__system_property_get")) return property_get;
+  if (!strcmp(name, "dlopen")) return no_dlopen;
   if (!strcmp(name, "pthread_create")) return start_thread;
   if (!strcmp(name, "pthread_join")) return pthread_join;
   if (!strcmp(name, "__register_atfork")) return unsupported_atfork;

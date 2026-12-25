@@ -381,7 +381,9 @@ static void *resolve(Module *self, const Sym *sym) {
   for (Module *m = weak ? NULL : modules; m && !p; m = m->next) if (!m->space) p = import_from(m, name, is_call);
   if (p) return p;
   // The GLES library's: called through the stub, which loads it at the first call.
+#if !defined(APKSIM_INTEL_JNI) || defined(APKSIM_X86_SCAN)  // the restricted Intel preview has neither stubs nor EGL: refused below
   if (nativegl_binds(name)) return weak ? gles_symbol(name) : missing_stub(name);
+#endif
   if (weak) return NULL;
 #if defined(__APPLE__) && defined(__x86_64__)
 unsupported_import:
