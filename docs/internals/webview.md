@@ -479,7 +479,11 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
 - Linux and `beam`: the stand-in.
 - macOS 15's WebKit calls the switch for `<link rel=dns-prefetch>` `DNSPrefetchingEnabled`; on, it looks names up past the proxy too
   (five links, `mDNSResponder`'s log: 10 lines with it on, none with it off), so it has to read back as off.
-- Not checked: beside an emulator (so neither what `wrap_content` does to `100vh`, which is from what is known of Chromium), in a visible window, in `apksim os`, on an Intel Mac, on macOS 14 or 15, in a signed release.
+- Not checked: beside an emulator (so neither what `wrap_content` does to `100vh`, which is from what is known of Chromium), in a visible window, in `apksim os`, on macOS 14, in a signed release.
+- On macOS 15 (an Intel Mac) `webview-check.py` fails in four tests, not looked into: `theKeyboardOfAFrameOfAnotherOrigin`,
+  `theAppIsAskedAsAndroidAsks` (back to about:blank), `slowPagesRedirect` and `slowLinkIsLeftForAnother`.
+- No `DOCUMENT_START_SCRIPT` (`WebViewCompat.addDocumentStartJavaScript`): a MyGo web app, which puts its bridge there and has no
+  other way, shows its page and gets no answer from its Go code.
 
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in; `skipped` elsewhere, so CI does not run it), over

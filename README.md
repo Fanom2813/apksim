@@ -30,6 +30,8 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 | Java OpenGL, full screen (`--gles on`) | 119 fps on Intel's graphics, 98 on the Radeon |
 | Test app's own Android tests | 1,460 pass and none fail; 337 are left out, as most of them need an option. With theirs, the camera, microphone and real-time clock tests pass too |
 | Video | Plays H.264 and HEVC, records H.264 |
+| WebView | Shows pages, runs their scripts and takes typing. Four of its tests fail on macOS 15 |
+| Apps made with nsh and MyGo | nsh's starter app and MyGo's native one work: taps, and typing in MyGo's. MyGo's web app shows its page, but the page cannot reach its Go code, as apksim's WebView has no document-start scripts |
 | Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
 
 It needs macOS 14.4 or later, and only macOS 15 was tried. To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and

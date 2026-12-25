@@ -856,6 +856,18 @@ static void filesAreTheApps(void) {
 static void sayWhatSafeBrowsingIsAsked(void) {
   SEL ask = NSSelectorFromString(@"lookUpURL:isMainFrame:hasHighConfidenceOfSafety:completionHandler:");
   Method m = class_getInstanceMethod(NSClassFromString(@"SSBLookupContext"), ask);
+  if (!m) {  // macOS 15
+    SEL older = NSSelectorFromString(@"lookUpURL:completionHandler:");
+    m = class_getInstanceMethod(NSClassFromString(@"SSBLookupContext"), older);
+    fprintf(stderr, "[apksim] webview: Safe Browsing is %swatched\n", m ? "" : "not ");
+    replace(m, ^id(IMP real) {
+      return ^(id self, NSURL *url, id done) {
+        fprintf(stderr, "[apksim] webview: Safe Browsing was asked about %s\n", urlString(url).UTF8String);
+        ((void (*)(id, SEL, NSURL *, id))real)(self, older, url, done);
+      };
+    });
+    return;
+  }
   fprintf(stderr, "[apksim] webview: Safe Browsing is %swatched\n", m ? "" : "not ");
   replace(m, ^id(IMP real) {
     return ^(id self, NSURL *url, BOOL main, BOOL safe, id done) {
