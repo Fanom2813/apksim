@@ -1003,7 +1003,7 @@ class NativeLoaderTest {
   // UnsatisfiedLinkError naming its APK entry, the rebuild and the switch, raised before it is registered, so the
   // app can catch it and every retry fails the same way.
   @Test fun writableDataSharingAPageWithCodeIsRefusedByDefault() {
-    assumeTrue(mac && !moving)
+    assumeTrue(mac && !moving && android.os.Build.SUPPORTED_ABIS[0] == "arm64-v8a")  // an Intel Mac's pages are 4 KB
     repeat(3) {
       val e = assertThrows(UnsatisfiedLinkError::class.java) { PageFixtures.loadNoRelro() }
       val message = e.message.orEmpty()

@@ -296,7 +296,7 @@ EOF
     : > "${2%/*}/crash-reported" 2>/dev/null || true
     # Native code called a function nobody implements and the app never drew (EngineHint.java): the other engine may run it.
     HINT=""
-    if [[ ! -e "${2%/*}/first-frame" && ( "$OS" == Darwin || "$HOSTTYPE" == x86_64 ) ]]; then
+    if [[ ! -e "${2%/*}/first-frame" && ( "$OS" == Darwin && "$HOSTTYPE" != x86_64 || "$OS" != Darwin && "$HOSTTYPE" == x86_64 ) ]]; then
       HINT="[apksim] another engine may run this app: apksim --engine droidsim APP.apk (Google's Android CLI, which you install; docs/droidsim-engine.md)"
     fi
     exec awk -v file="$2" -v status="${3:-134}" -v hint="$HINT" '

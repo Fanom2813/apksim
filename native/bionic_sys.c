@@ -363,7 +363,7 @@ static long own_memory(int pid, const struct iovec *to, unsigned long to_n, cons
     if (!n) { f++, f_at = 0; continue; }
     // A page of the other side at a time: the kernel answers with what came before the first it cannot reach.
     uintptr_t other = remote == to ? (uintptr_t)to[t].iov_base + t_at : (uintptr_t)from[f].iov_base + f_at;
-    size_t page = 16384 - (other & 16383);
+    size_t page = A_PAGE - (other & (A_PAGE - 1));
     if (n > left) n = left;
     if (n > page) n = page;
     mach_vm_size_t got = 0;

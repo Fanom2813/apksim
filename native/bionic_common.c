@@ -312,7 +312,7 @@ static void *s_dlopen(const char *name, int flags) {
 
 static void *symbol(void *handle, const char *name, const void *caller) {
   void *p = NULL;
-#if defined(__linux__) && defined(__x86_64__)
+#ifdef __x86_64__
   if (bionic_is_go_asking(name, caller)) return DL_FAIL("undefined symbol: %s", name);
 #endif
   if (handle == A_RTLD_NEXT) {

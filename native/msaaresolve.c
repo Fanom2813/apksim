@@ -53,7 +53,11 @@ static int broken(void) {
   if (!k && gles_current()) {
     const char *version = (const char *)gl.glGetString(GL_VERSION);
     if (!version) return 0;
+#ifdef __x86_64__
+    k = strstr(version, BROKEN) || strstr(version, "1f0534893540") ? 2 : 1;  // the emulator's 2.1.2 for Intel Macs loses them too
+#else
     k = strstr(version, BROKEN) ? 2 : 1;
+#endif
     atomic_store_explicit(&known, k, memory_order_relaxed);
   }
   return k == 2 && gles_current();

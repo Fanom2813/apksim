@@ -73,7 +73,9 @@ final class Libc {
    * dlsym is asked for the process's own (RTLD_DEFAULT, 0). A Mac's interposing reaches a handle's too.
    */
   private static MemorySegment find(Linker l, String name) {
-    MemorySegment own = l.defaultLookup().find(name).orElseThrow();
+    // An Intel Mac has the calls that give a stat, statfs or dirent twice: by the plain name with the structs of Mac OS X 10.4.
+    MemorySegment own = (HostOs.MAC ? l.defaultLookup().find(name + "$INODE64") : java.util.Optional.<MemorySegment>empty())
+        .or(() -> l.defaultLookup().find(name)).orElseThrow();
     if (HostOs.MAC) return own;
     try (Arena arena = Arena.ofConfined()) {
       MethodHandle dlsym = l.downcallHandle(l.defaultLookup().find("dlsym").orElseThrow(),

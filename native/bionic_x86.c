@@ -8,6 +8,7 @@
 #include <jni.h>
 #include <errno.h>
 #include <dlfcn.h>
+#include <fenv.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -16,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/ucontext.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -35,10 +37,34 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetMoveSharedData(JNIEnv 
 void aaudio_set_enabled(int enabled);  // aaudio.c
 JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetAAudio(JNIEnv *env, jclass c, jboolean on) { aaudio_set_enabled(on); }
 
+// Code that asks Linux's kernel itself, with a `syscall` instruction (Go's and Rust's runtimes, some protectors). An
+// Intel Mac's kernel has no call by such a number (its own have a class in the top byte) and answers with SIGSYS, the
+// registers as they were and the next instruction to go on with: so the call is answered there, about 5 us each. On
+// Apple Silicon, whose kernel would take the number for one of its own, rawsyscalls.c rewrites the instructions instead.
+static struct sigaction before_sys;
+static void on_sys(int sig, siginfo_t *info, void *context) {
+  int kept = errno;
+  _STRUCT_X86_THREAD_STATE64 *r = &((ucontext_t *)context)->uc_mcontext->__ss;
+  if (!elf_module_for((void *)(r->__rip - 2))) {  // not an Android library's: as without this
+    sigaction(SIGSYS, &before_sys, NULL);
+    raise(SIGSYS);
+    return;
+  }
+  r->__rax = (uint64_t)linux_syscall((long)r->__rax, (long)r->__rdi, (long)r->__rsi, (long)r->__rdx, (long)r->__r10, (long)r->__r8, (long)r->__r9);
+  r->__rflags &= ~1ull;  // macOS's sign of a failure
+  errno = kept;
+}
+
+static void answer_raw_calls(void) {
+  // Not deferred: a call can wait for long, and another signal's handler can make one.
+  struct sigaction sa = {.sa_sigaction = on_sys, .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK | SA_RESTART};
+  sigaction(SIGSYS, &sa, &before_sys);
+}
+
 // An alternate signal stack for this thread, so that native code that overflows its own is reported (issue 876), as
 // jnibridge.c gives one: with an unreadable page below, and freed with the thread. There each thread gets it at its first
-// call into ELF code, through the trampolines. Here Java calls such code directly, so the threads that have one are those
-// that load a library and those native code starts.
+// call into ELF code, through the trampolines. Here Java calls such code directly, so a thread gets it as it loads a
+// library or starts, Java's once the first library is loaded (jnibridge_linux.c) and native code's always.
 enum { ALT_GUARD = 16384, ALT_SIZE = 256 * 1024 };  // HotSpot writes the crash report on it
 static pthread_key_t alt_key;
 static pthread_once_t alt_once = PTHREAD_ONCE_INIT;
@@ -53,6 +79,7 @@ static void alt_free(void *p) {
 static void alt_init(void) {
   alt_key_ok = pthread_key_create(&alt_key, alt_free) == 0;
   if (!alt_key_ok) return;
+  answer_raw_calls();
   int sigs[] = {SIGSEGV, SIGBUS};
   for (int i = 0; i < 2; i++) {
     struct sigaction sa;
@@ -73,7 +100,7 @@ void jt_alt_install(void) {
   if (sigaltstack(&ss, NULL) || pthread_setspecific(alt_key, p)) alt_free(p);
 }
 
-// Go's own fault handling is not supported on Intel, so there is no handler to forward to.
+// Go's own fault handling is not done on Intel ("Go's runtime" below), so there is no handler to forward to.
 void raw_handler(int sig, void *handler, const void *caller) {}
 
 // arm64's number of each system call that both kernels have, by x86_64's. From the NDK's asm/unistd_64.h of the two.
@@ -142,6 +169,73 @@ long linux_syscall(long n, long a, long b, long c, long d, long e, long f) {
   if (n < 0 || n >= 512 || !atomic_exchange(&said[n], 1))
     fprintf(stderr, "[apksim] native code made a Linux system call nothing here implements: number %ld (x86_64's); it gets ENOSYS\n", n);
   return -A_ENOSYS;
+}
+
+// ---------------------------------------------------------------- Go's runtime
+// Go keeps each thread's goroutine in a word of the thread's own block, which it reads through %fs, Linux's thread
+// register, at nearly every function's start. macOS leaves FS at zero and has its threads' blocks in GS: a pthread key's
+// value is at %gs:(key * 8). So a Go library is made to look for a key's value, as it did before Android 10 (told that
+// Android 10's mark is missing, linux/bionic_linux.c "Go's runtime"), and its %fs reads become %gs reads: the word it finds
+// is that key's. That is one byte of an instruction. Bytes that look like one are in other instructions too, so each is
+// changed when it first runs: with FS at zero it faults, at an address below 4 GB, where nothing is ever mapped.
+// Not done: a fault in Go's own code (a nil pointer) is not given to Go's handler, as rawsyscalls.c does for arm64: it ends the app.
+enum { GO_KEYS = 4, GO_BLOCK = 768 * 8 };  // macOS has 768 keys, an app's from 256 on; Go looks through the first 384 words
+static pthread_key_t go_keys[GO_KEYS];
+static _Atomic int go_keys_left;
+static struct sigaction before_go[2];
+
+// Kept until a Go library asks, as others could take all the low ones by then.
+__attribute__((constructor)) static void keep_go_keys(void) {
+  for (int n = 0; n < GO_KEYS && !pthread_key_create(&go_keys[n], NULL); n++) go_keys_left = n + 1;
+}
+
+// `64 REX op modrm`: a move or comparison between a register and %fs:(register), with a displacement or none. Not one
+// at a fixed address, %fs:0 above all, which other code reads for the thread's block itself.
+static int reads_fs(const uint8_t *p) {
+  if (p[0] != 0x64 || (p[1] & 0xf0) != 0x40) return 0;
+  int mod = p[3] >> 6, rm = p[3] & 7;
+  if (mod == 3 || (mod == 0 && (rm == 5 || (rm == 4 && (p[4] & 7) == 5)))) return 0;
+  return p[2] == 0x8b || p[2] == 0x89 || p[2] == 0x3b || p[2] == 0x39 || p[2] == 0xc7;
+}
+
+static void on_go_fault(int sig, siginfo_t *info, void *context) {
+  uint8_t *at = (uint8_t *)((ucontext_t *)context)->uc_mcontext->__ss.__rip;
+  Module *m = (uintptr_t)info->si_addr < GO_BLOCK ? elf_module_for(at) : NULL;
+  if (m && elf_find(m, "x_cgo_inittls")) {
+    uint8_t *page = (uint8_t *)((uintptr_t)at & ~(uintptr_t)(A_PAGE - 1));
+    // Another thread may have changed it since this one read it: then it is run again as it is.
+    if (at[0] == 0x65 || (reads_fs(at) && !mprotect(page, A_PAGE, PROT_READ | PROT_WRITE | PROT_EXEC))) {
+      if (at[0] == 0x64) at[0] = 0x65;  // left writable: another thread may be about to change one there
+      return;
+    }
+  }
+  struct sigaction *old = &before_go[sig == SIGBUS];
+  if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, context);
+  else if (old->sa_handler == SIG_DFL) signal(sig, SIG_DFL);  // faults again, and ends the process
+  else if (old->sa_handler != SIG_IGN) old->sa_handler(sig);
+}
+
+static void watch_go(void) {
+  int sigs[] = {SIGSEGV, SIGBUS};
+  for (int i = 0; i < 2; i++) {
+    if (sigaction(sigs[i], NULL, &before_go[i])) continue;
+    struct sigaction sa = before_go[i];
+    sa.sa_sigaction = on_go_fault;
+    sa.sa_flags = (sa.sa_flags & ~SA_RESETHAND) | SA_SIGINFO | SA_ONSTACK;
+    sigaction(sigs[i], &sa, NULL);
+  }
+}
+
+int bionic_is_go_asking(const char *name, const void *caller) {
+  if (!name || strcmp(name, "android_get_device_api_level")) return 0;
+  Module *m = elf_module_for(caller);
+  if (!m || !elf_find(m, "x_cgo_inittls")) return 0;
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, watch_go);
+  // Go makes its key next, and pthread_key_create gives the lowest that is free.
+  int n = atomic_fetch_sub(&go_keys_left, 1);
+  if (n > 0) pthread_key_delete(go_keys[n - 1]);
+  return 1;
 }
 
 // ---------------------------------------------------------------- C++ exceptions, as linux/bionic_linux.c has them on x86_64
@@ -235,6 +329,8 @@ void *x86_lookup(const char *name) {
       E("__tls_get_addr", elf_tls_get_addr), E("_Unwind_Resume", bionic_unwind_resume),
       // Android's x86_64 jmp_buf is 88 bytes, and macOS's setjmp writes 92 (the alternate signal stack's flags last): over
       // what an image decoder keeps after it. Without the signal mask it writes 78.
+      // Android's numbers of the rounding modes and floating-point exceptions are the processor's, as macOS's are, not arm64's.
+      E("fegetround", fegetround), E("fesetround", fesetround),
       E("setjmp", _setjmp), E("_setjmp", _setjmp), E("sigsetjmp", _setjmp),
       E("longjmp", _longjmp), E("_longjmp", _longjmp), E("siglongjmp", _longjmp),
   };

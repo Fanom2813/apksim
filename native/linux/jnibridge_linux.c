@@ -80,6 +80,19 @@ static jobject JNICALL s_call_nonvirtual_object_method(JNIEnv *env, jobject o, j
   return r;
 }
 
+#ifdef APKSIM_X86_SCAN
+static void JNICALL thread_started(jvmtiEnv *jvmti, JNIEnv *env, jthread thread) { jt_alt_install(); }
+
+// Every Java thread that starts from here on has an alternate signal stack, for what native code it calls (../bionic_x86.c).
+static void watch_threads(void) {
+  jvmtiEnv *jvmti;
+  if ((*vm)->GetEnv(vm, (void **)&jvmti, JVMTI_VERSION_1_2) != JNI_OK) return;
+  jvmtiEventCallbacks calls = {.ThreadStart = thread_started};
+  if ((*jvmti)->SetEventCallbacks(jvmti, &calls, sizeof calls) == JVMTI_ERROR_NONE)
+    (*jvmti)->SetEventNotificationMode(jvmti, JVMTI_ENABLE, JVMTI_EVENT_THREAD_START, NULL);
+}
+#endif
+
 static void install_class_lookup(JNIEnv *env, jclass cls) {
   jvmtiEnv *jvmti;
   jniNativeInterface *table;
@@ -109,6 +122,9 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass
   if (!vm) {
     (*env)->GetJavaVM(env, &vm);
     install_class_lookup(env, c);
+#ifdef APKSIM_X86_SCAN
+    watch_threads();
+#endif
   }
   jnigraphics_init(env);
   assets_init(env);

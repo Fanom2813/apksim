@@ -962,8 +962,13 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
   `linux_syscall` by another name. The older calls arm64 does not have (`open`, `stat`, `poll`, `epoll_wait`, ...) become the newer ones.
 - `x86_lookup` (`bionic_x86.c`) has what only x86_64 libraries import: `__tls_get_addr` (thread-locals of a library built for Android 10 or later;
   older targets emulate them) and Linux's `bionic_unwind_resume` ("C++ exceptions through a library without an unwinder").
-- A native stack overflow is reported on threads that native code starts and those that load a library. A Java thread that only calls native
-  methods has no alternate signal stack, as no trampoline is in between.
+- A `syscall` instruction in an Android library is answered in a SIGSYS handler (`on_sys`): macOS knows no call by Linux's numbers.
+- Go libraries: their `%fs` reads become `%gs` reads as each first runs (`on_go_fault`), where macOS has a pthread key's value. Not done: Go's own handler
+  of a nil pointer, which ends the app.
+- A page is 4 KB (`A_PAGE`), 16 KB on Apple Silicon.
+- `setjmp` is `_setjmp`: Android's x86_64 `jmp_buf` is 88 bytes and macOS's `setjmp` writes 92. `x86_host_symbol` asks for `opendir$INODE64` before
+  `opendir`, as programs do: the plain names are Mac OS X 10.4's, with other structs (`Libc.java` does the same).
+- A native stack overflow is reported on every thread that native code or, after the first library, Java starts (JVMTI's ThreadStart).
 - `bionic.c`'s variadic thunks build a System V `va_list` (register save area, `gp_offset`/`fp_offset`, overflow area) instead of AAPCS64's;
   `AVaList`, `va_gr` and `va_fp` hide the difference.
 - What Android x86_64 lays out or numbers differently from arm64 has its own branch: `struct stat` (144 bytes, `st_nlink` before `st_mode`),

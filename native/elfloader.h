@@ -124,6 +124,11 @@ int elf_system_lib(const char *basename);
 
 // bionic.c: the Android C library as seen by loaded code.
 void *bionic_lookup(const char *name);
+#ifdef __x86_64__
+enum { A_PAGE = 4096 };  // the size of a page, which is the Mac's
+#else
+enum { A_PAGE = 16384 };
+#endif
 long bionic_gettid(void);              // the thread's number as Java and /proc have it (macOS)
 long bionic_gettid_of(pthread_t t);    // another's; -1: there is none (macOS)
 void bionic_pthread_exit(void *value);  // runs what the thread has pushed
@@ -133,8 +138,10 @@ void *gles_symbol(const char *name);   // a GL or EGL function by name (dlsym, e
 void *common_lookup(const char *name);
 void bionic_set_errno(int host);       // errno, and the copy Android code reads (macOS)
 int bionic_log(int priority, const char *tag, const char *message);  // a line of Android's log: stderr and logcat; 1
+#ifdef __x86_64__
+int bionic_is_go_asking(const char *name, const void *caller);  // linux/bionic_linux.c, bionic_x86.c: dlsym then answers NULL
+#endif
 #if defined(__linux__) && defined(__x86_64__)
-int bionic_is_go_asking(const char *name, const void *caller);  // linux/bionic_linux.c: dlsym then answers NULL
 extern FILE *_Atomic bionic_log_output;  // where the log goes instead of stderr, once a Go library is loaded; or NULL
 int bionic_log_fd(void);                 // its descriptor, or stderr's: for what the loader and the shim say themselves
 #else

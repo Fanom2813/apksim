@@ -1026,7 +1026,7 @@ static int s_setspecific(int k, const void *v) { return pthread_setspecific((pth
 // pthread_attr_t: holds the settings until pthread_create (Android's is 56 bytes on arm64). Android's constants:
 // PTHREAD_CREATE_DETACHED is 1 (Apple's 2), SCHED_OTHER 0, PTHREAD_SCOPE_SYSTEM 0.
 typedef struct { int detach; size_t stack; void *base; size_t guard; int policy, priority, inherit, scope; } AAttr;
-static int s_attr_init(AAttr *a) { memset(a, 0, sizeof *a); a->guard = 16384; return 0; }
+static int s_attr_init(AAttr *a) { memset(a, 0, sizeof *a); a->guard = A_PAGE; return 0; }
 static int s_attr_destroy(AAttr *a) { return 0; }
 static int s_attr_setdetachstate(AAttr *a, int d) { a->detach = d; return 0; }
 static int s_attr_getdetachstate(AAttr *a, int *d) { *d = a->detach; return 0; }
@@ -1122,7 +1122,7 @@ static int s_pthread_create(pthread_t *t, const AAttr *a, void *(*fn)(void *), v
   pthread_attr_t h;
   pthread_attr_init(&h);
   size_t stack = a && a->stack ? a->stack : 1 << 20;
-  size_t page = 16384;
+  size_t page = A_PAGE;
   if (a && a->base) {
     // The app's own stack: if macOS refuses it (alignment, size), say so rather than run on another one.
     int r = pthread_attr_setstack(&h, a->base, stack);
@@ -1321,7 +1321,12 @@ static int unmap_open_flags(int d) {
 // CRC32 ATOMICS FPHP ASIMDHP JSCVT FCMA LRCPC SHA3 ASIMDDP SHA512 ASIMDFHM DIT; not CPUID, for the reason above.
 // A pipe with the bytes in it: read once from start to end, as everyone does.
 static int open_auxv(void) {
-  const uint64_t aux[][2] = {{6 /* AT_PAGESZ */, 16384}, {16 /* AT_HWCAP */, 0x1b2e7fb}, {17 /* AT_CLKTCK */, 100},
+#ifdef __x86_64__
+  enum { HWCAP = 0x1fcbfbff };  // CPUID's features: what every 64-bit Intel Mac has, SSE2 among them
+#else
+  enum { HWCAP = 0x1b2e7fb };
+#endif
+  const uint64_t aux[][2] = {{6 /* AT_PAGESZ */, A_PAGE}, {16 /* AT_HWCAP */, HWCAP}, {17 /* AT_CLKTCK */, 100},
                              {23 /* AT_SECURE */, 0}, {26 /* AT_HWCAP2 */, 0}, {0, 0}};
   int fds[2];
   if (pipe(fds)) return -1;
@@ -1543,12 +1548,12 @@ static int s_madvise(void *a, size_t l, int advice) {
 // Linux refuses an address inside a page, which is how Go's runtime finds the page size without AT_PAGESZ: macOS
 // answers for the page it is in, so every size was the first one tried (4 KB).
 static int s_mincore(void *a, size_t n, unsigned char *vec) {
-  if ((uintptr_t)a & 16383) { set_errno(EINVAL); return -1; }
+  if ((uintptr_t)a & (A_PAGE - 1)) { set_errno(EINVAL); return -1; }
   return mincore(a, n, (char *)vec);
 }
 static long s_sysconf(int name) {
   switch (name) {
-    case 0x27: case 0x28: return 16384;             // _SC_PAGESIZE, _SC_PAGE_SIZE
+    case 0x27: case 0x28: return A_PAGE;            // _SC_PAGESIZE, _SC_PAGE_SIZE
     case 0x60: return sysconf(_SC_NPROCESSORS_CONF);
     case 0x61: return sysconf(_SC_NPROCESSORS_ONLN);
     case 0x62: return sysconf(_SC_PHYS_PAGES);
@@ -1562,7 +1567,7 @@ static long s_sysconf(int name) {
       return -1;
   }
 }
-static unsigned long s_getauxval(unsigned long t) { return t == 6 ? 16384 : 0; }
+static unsigned long s_getauxval(unsigned long t) { return t == 6 ? A_PAGE : 0; }
 static clockid_t clock_a2d(int id) {
   switch (id) {
     case 0: case 5: return CLOCK_REALTIME;
