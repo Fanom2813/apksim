@@ -46,13 +46,13 @@ public final class PicturePool {
 
   /** The producer is done: each picture goes with its last reader. */
   public void retire() {
-    retire(null, null);
+    retire(null);
   }
 
-  /** The same, but for [next], still to be published, which the producer retires itself, and [filling], being written. */
-  public synchronized void retire(Bitmap next, Bitmap filling) {
+  /** The same, but for [next], still to be published: the producer retires that one itself. */
+  public synchronized void retire(Bitmap next) {
     for (int i = 0; i < pool.length; i++) {
-      if (pool[i] != null && pool[i] != next && pool[i] != filling) VideoSurfaces.retire(pool[i]);
+      if (pool[i] != null && pool[i] != next) VideoSurfaces.retire(pool[i]);
       pool[i] = null;
     }
   }

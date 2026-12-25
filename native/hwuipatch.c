@@ -304,6 +304,14 @@ static jint install(void) {
   return done;
 }
 
+JNIEXPORT jboolean JNICALL Java_dev_apksim_HwuiPatch_nativeDirect(JNIEnv *env, jclass cls) {
+#ifdef __x86_64__
+  return to_bitmap && notify_changed;
+#else
+  return JNI_FALSE;
+#endif
+}
+
 // The address of the pixels of a Bitmap that is not recycled, 4 bytes each with no space between the rows, or 0. Only on
 // an Intel Mac, where it was tested.
 JNIEXPORT jlong JNICALL Java_dev_apksim_HwuiPatch_nativePixels(JNIEnv *env, jclass cls, jlong handle, jint width, jint height) {

@@ -22,8 +22,8 @@ final class HwuiPatch {
       System.load(HostOs.runtimeLib("libhwuipatch").toString());
       loaded = true;
       int got = nativeInstall();
-      direct = true;
       if (got != ALL) System.err.println("[apksim] HWUI is not patched as expected (" + got + " of " + ALL + "): slower, not wrong");
+      direct = nativeDirect();
     } catch (UnsatisfiedLinkError e) {
       // a runtime folder built before this: frames are drawn as they were
     }
@@ -44,11 +44,18 @@ final class HwuiPatch {
     return direct ? nativePixels(b.getNativeInstance(), b.getWidth(), b.getHeight()) : 0;
   }
 
+  /** Whether {@link #pixels} may know. */
+  static boolean direct() {
+    return direct;
+  }
+
   static void changed(android.graphics.Bitmap b) {
     nativeChanged(b.getNativeInstance());
   }
 
   private static native int nativeInstall();
+
+  private static native boolean nativeDirect();
 
   private static native long nativePixels(long bitmap, int width, int height);
 
