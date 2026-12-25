@@ -34,9 +34,24 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 | Apps made with nsh and MyGo | nsh's starter app and MyGo's native one work: taps, and typing in MyGo's. MyGo's web app shows its page, but the page cannot reach its Go code, as apksim's WebView has no document-start scripts |
 | Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
 
-It needs macOS 14.4 or later, and only macOS 15 was tried. To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
-`Desktop`: apps are kept from reading those folders, and apksim itself could not start there. Flutter and other OpenGL apps
-also need the Android SDK's emulator installed, or `./apksim gles install`.
+### Install on an Intel Mac
+
+It needs macOS 14.4 or later, and only macOS 15 was tried. In Terminal:
+
+```bash
+cd ~
+curl -fLO https://github.com/Fanom2813/apksim/releases/download/intel-0.105.0/apksim-0.105.0-intel-macos-x86_64.tar.gz
+tar -xzf apksim-0.105.0-intel-macos-x86_64.tar.gz
+cd apksim-0.105.0-intel-macos-x86_64
+./apksim demo.apk          # or the path of your own APK
+```
+
+- Nothing else needs installing, Java included. The first launches are slower, while it builds its startup cache.
+- Keep the folder outside `Documents` and `Desktop`: apps are kept from reading those folders, and apksim itself could not start there.
+- Flutter and other OpenGL apps also need the Android SDK's emulator installed, or `./apksim gles install`.
+- For an `apksim` command and an app in Applications that opens APKs, run `./install.command` in that folder, with `sudo` before it if it may not write to `/usr/local`.
+- The download is not notarized by Apple. Fetched with `curl` as above it runs; macOS may block one fetched with a browser.
+- To build it yourself, clone this repository, again outside `Documents` and `Desktop`, and run `scripts/setup.sh`.
 
 On a Mac with two graphics chips, apksim uses Intel's, which gave steadier frames here. `APKSIM_GPU=discrete ./apksim APP.apk`
 uses the other one, which can be faster for a heavy 3D app.
