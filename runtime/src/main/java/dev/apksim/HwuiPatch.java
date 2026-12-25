@@ -9,6 +9,7 @@ final class HwuiPatch {
   private static final int ALL = 3;
   private static boolean done;
   private static boolean loaded;
+  private static volatile boolean direct;  // installed: a window's first frame may come before the first of HWUI
 
   private HwuiPatch() {}
 
@@ -22,6 +23,7 @@ final class HwuiPatch {
       loaded = true;
       int got = nativeInstall();
       if (got != ALL) System.err.println("[apksim] HWUI is not patched as expected (" + got + " of " + ALL + "): slower, not wrong");
+      direct = nativeDirect();
     } catch (UnsatisfiedLinkError e) {
       // a runtime folder built before this: frames are drawn as they were
     }
@@ -34,7 +36,30 @@ final class HwuiPatch {
     return " | blurred masks: " + n[0] + " kept, " + n[1] + " computed, " + n[2] / 1024 + " KB";
   }
 
+  /**
+   * Where [b]'s pixels are, 4 bytes each in rows without space between them, for native code to write while nobody reads
+   * them and [b] is kept; 0 when that is not known: then they are copied. {@link #changed} once they are written.
+   */
+  static long pixels(android.graphics.Bitmap b) {
+    return direct ? nativePixels(b.getNativeInstance(), b.getWidth(), b.getHeight()) : 0;
+  }
+
+  /** Whether {@link #pixels} may know. */
+  static boolean direct() {
+    return direct;
+  }
+
+  static void changed(android.graphics.Bitmap b) {
+    nativeChanged(b.getNativeInstance());
+  }
+
   private static native int nativeInstall();
+
+  private static native boolean nativeDirect();
+
+  private static native long nativePixels(long bitmap, int width, int height);
+
+  private static native void nativeChanged(long bitmap);
 
   private static native long[] nativeBlurs();
 }

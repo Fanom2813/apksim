@@ -32,6 +32,19 @@ __attribute__((target("avx2"))) static inline void pixels_swap_avx2(uint32_t *to
   }
   pixels_swap_plain(to + i, from + i, n - i, or);
 }
+// pixels_copy for a whole frame's rows: written past the caches, which are then not filled with the old frame first. End
+// them with pixels_streamed().
+__attribute__((target("avx2"))) static inline void pixels_stream_avx2(uint32_t *to, const uint32_t *from, size_t n, uint32_t or) {
+  __m256i all = _mm256_set1_epi32((int)or);
+  size_t i = 0;
+  for (; i < n && ((uintptr_t)(to + i) & 31); i++) to[i] = from[i] | or;
+  for (; i + 8 <= n; i += 8) _mm256_stream_si256((__m256i *)(to + i), _mm256_or_si256(_mm256_loadu_si256((const __m256i *)(from + i)), all));
+  pixels_copy_plain(to + i, from + i, n - i, or);
+}
+static inline void pixels_stream(uint32_t *to, const uint32_t *from, size_t n, uint32_t or) {
+  (__builtin_cpu_supports("avx2") ? pixels_stream_avx2 : pixels_copy_plain)(to, from, n, or);
+}
+static inline void pixels_streamed(void) { _mm_sfence(); }
 static inline void pixels_copy(uint32_t *to, const uint32_t *from, size_t n, uint32_t or) {
   (__builtin_cpu_supports("avx2") ? pixels_copy_avx2 : pixels_copy_plain)(to, from, n, or);
 }

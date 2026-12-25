@@ -65,6 +65,8 @@ final class NativeWindows {
     private int opened;  // under OPEN: calls of open less those of close
     /** The picture the view shows from the next vsync on. Guarded by this. */
     private Bitmap queued;
+    /** The picture native code is writing, from {@link #fill} to the end of the post that follows it. Guarded by this. */
+    private Bitmap filling;
     private long turn;  // the queued picture's (VideoSurfaces.turn). Guarded by this
     private boolean closed;  // guarded by this: native code has let go of it
 
@@ -73,9 +75,13 @@ final class NativeWindows {
       this.target = target;
     }
 
-    private void fill(Bitmap b, ByteBuffer pixels) {
+    private void alpha(Bitmap b) {
       boolean alpha = !covers(this);
       if (b.hasAlpha() != alpha) b.setHasAlpha(alpha);
+    }
+
+    private void fill(Bitmap b, ByteBuffer pixels) {
+      alpha(b);
       pixels.position(0);
       b.copyPixelsFromBuffer(pixels);
     }
@@ -136,6 +142,17 @@ final class NativeWindows {
     }
   }
 
+  /** The screen has been still for seconds: frees the pictures no window shows; the next frames make new ones. */
+  static void trim() {
+    synchronized (OPEN) {
+      for (Window w : OPEN) {
+        synchronized (w) {
+          w.pictures.trim(w.queued, w.filling);
+        }
+      }
+    }
+  }
+
   static long id(Object window) {
     return ((Window) window).id;
   }
@@ -175,14 +192,46 @@ final class NativeWindows {
   }
 
   /**
+   * The address of the picture the next frame of [width] x [height] pixels can be written into, as {@link #post} takes
+   * them, or 0: then the caller has a buffer of its own. Its post is given no buffer. One thread at a time draws to a
+   * window, and holds a reference to it from here to the end of its post: no close comes between.
+   */
+  static long fill(Object window, int width, int height) {
+    if (!HwuiPatch.direct()) return 0;
+    Window w = (Window) window;
+    SurfaceTarget t = w.target;
+    if (t == null || width <= 0 || height <= 0 || !t.open() || !t.keeps()) return 0;
+    synchronized (w) {
+      if (w.closed || w.filling != null) return 0;  // another thread's frame is under way
+      Bitmap b = w.pictures.spare(width, height, w.queued);
+      long at = HwuiPatch.pixels(b);
+      if (at != 0) w.filling = b;
+      return at;
+    }
+  }
+
+  /**
    * A frame of [width] x [height] pixels in a Bitmap's byte order, top row first: shown by the view of the window's
    * Surface from Host's next vsync on. With [wait] it first waits for the display to take the frame before it, but in a
    * test run, which draws as fast as it can, and on the main thread, which gives the vsyncs. An ImageReader, a
    * SurfaceTexture no view shows and an encoder have it, with [time] (nanoseconds, or InputSurface.NOW), on return: no
-   * display takes those, so nothing waits for one, but for an encoder to have room.
+   * display takes those, so nothing waits for one, but for an encoder to have room. [pixels] null: they are in {@link #fill}'s
+   * picture.
    */
   static void post(Object window, ByteBuffer pixels, int width, int height, boolean wait, long time) {
     Window w = (Window) window;
+    try {
+      post(w, pixels, width, height, wait, time);
+    } finally {
+      if (pixels == null) {
+        synchronized (w) {
+          w.filling = null;  // shown or not
+        }
+      }
+    }
+  }
+
+  private static void post(Window w, ByteBuffer pixels, int width, int height, boolean wait, long time) {
     SurfaceTarget t = w.target;
     if (t == null || width <= 0 || height <= 0 || !t.open()) return;
     if (!t.keeps()) {
@@ -191,6 +240,16 @@ final class NativeWindows {
         w.notifyAll();
       }
       InputSurface input = InputSurface.of(t.texture());
+      if (pixels == null) {  // its view went as the frame was read: what takes the texture's frames now has a copy
+        if (input != null) input.awaitRoom();
+        synchronized (w) {
+          if (w.filling == null) return;
+          w.alpha(w.filling);
+          HwuiPatch.changed(w.filling);
+          VideoSurfaces.publish(t.texture(), w.filling, input == null && time == InputSurface.NOW ? System.nanoTime() : time);
+        }
+        return;
+      }
       if (input == null) {
         t.post(pixels, width, height, time);
         return;
@@ -207,10 +266,16 @@ final class NativeWindows {
     Bitmap b;
     synchronized (w) {
       if (queue && wait && Looper.myLooper() != Looper.getMainLooper()) w.awaitQueue(1_000_000_000L / Features.maxFps());
-      b = w.queued;  // replaced before it was shown
+      b = pixels == null ? w.filling : w.queued;  // the queued one is replaced before it was shown
       w.queued = null;
-      if (b == null || b.getWidth() != width || b.getHeight() != height) b = w.pictures.spare(width, height);
-      w.fill(b, pixels);
+      if (pixels == null) {
+        if (b == null) return;
+        w.alpha(b);
+        HwuiPatch.changed(b);
+      } else {
+        if (b == null || b.getWidth() != width || b.getHeight() != height) b = w.pictures.spare(width, height);
+        w.fill(b, pixels);
+      }
       long turn = VideoSurfaces.turn();
       if (queue) {
         w.queued = b;

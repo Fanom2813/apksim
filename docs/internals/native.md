@@ -966,13 +966,18 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
 - Go libraries: their `%fs` reads become `%gs` reads as each first runs (`on_go_fault`), where macOS has a pthread key's value.
   Any other fault in Go's code goes to Go's own handler (`go_takes`), which makes a nil pointer a panic to recover from. Checked with a real Go library
   (`scripts/intel-native/gofixture.go`, built where there is a `go`).
+- Go reads the time in a vDSO, as on a device: `/proc/self/auxv` has `AT_SYSINFO_EHDR`, a small ELF image (`bionic_vdso`) whose
+  `__vdso_clock_gettime` and `__vdso_gettimeofday` are functions here: 0.13 us a reading (`GoClock` in the fixture), a SIGSYS of over 2 us before, two thirds of all system calls of a
+  MyGo app that shows a blinking cursor (number 228: about 360 of 560 a second). `nanosleep` and `futex`, which Go's scheduler makes, are signals still.
 - Frames of OpenGL are read back through a buffer that the GPU fills (`read_by_buffer`, for native windows and Java's `EglWindow`): `glReadPixels` into
   memory has the driver undo the texture's tiles, and ANGLE swap red and blue, a pixel at a time on the CPU. Each context keeps its buffer, as a new one's first
-  read takes 3 ms more on a Radeon. `pixels.h` turns the frame the right way up with AVX2. A full-screen `GLSurfaceView` with `--gles on` went from 51 to 98 fps on a 2018
+  read takes 3 ms more on a Radeon. `pixels.h` turns the frame the right way up with AVX2, written past the caches (`pixels_stream`, 1.7
+  points of a core at 60 fps), as `nativePresent` writes the window's surface (30% less time, 3 points). A full-screen `GLSurfaceView` with `--gles on` went from 51 to 98 fps on a 2018
   MacBook Pro's Radeon, and from 86 to 52% of a core. (Without `--gles on` such an app draws with the stand-in: its frame rate says nothing.)
 - With two GPUs ANGLE (the launcher's `ANGLE_PREFERRED_DEVICE`) and AGSL (`best_device`) use Intel's: 119 fps there with 0.1 frames a second over 17 ms, on the
   Radeon 98 with 13. A GPU slows its clock under so light a load, and one Radeon frame in ten then waits 15 ms, an empty one too. With a heavy
   fragment shader: 45 fps on Intel's, 36 on the Radeon; with a lighter one 86 and 119. `APKSIM_GPU=discrete` takes the Radeon.
+- A native window's frame goes from there into the Bitmap its view shows (rendering.md "A native window's picture").
 - H.264: Intel's low-latency encoder does not write the colours into the stream, so the ordinary hardware one is used (`h264enc.m`). Pictures
   smaller than about 640x480 are encoded in software, which has Baseline for Constrained Baseline and no constant bit rate.
 - `HwuiPatch` knows the Intel build of Robolectric's HWUI too, whose layouts are the same; `scripts/shadow-check.py` passes there.

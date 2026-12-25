@@ -140,6 +140,16 @@ if [[ ${#ADB_ARGS[@]} -gt 0 ]]; then
   drive 'key BACK' 'wait 500' 'open apksim://slot' 'wait 1500' >/dev/null
   expect "a pushed file is not the app's" "$(text 'media:')" '^media: apksim-slot-saved.txt=saved$'
   expect "adb settings get" "$(tr -d '\r' <<<"$shown")" '^42 1234567890123 1.25$'
+  # Written while it runs, not only as it ends; two that swap their values change nothing but which has which.
+  "$ADB" connect "localhost:$ADB_PORT" >/dev/null
+  put() { "$ADB" -s "localhost:$ADB_PORT" shell settings put system "$1" "$2" >/dev/null; }
+  FILES="$([[ -n "$IMAGE" ]] && echo "$OUT/data" || echo "${APKSIM_STATE:-$ROOT/work}")"
+  kept() { find "$FILES" -path '*slotcheck*' -name settings.properties -exec grep -hE '^system/apksim_swap_[ab]=' {} + 2>/dev/null | sort | tr '\n' ' '; }
+  put apksim_swap_a 1; put apksim_swap_b 0; sleep 1
+  expect "settings saved while it runs" "$(kept)" '^system/apksim_swap_a=1 system/apksim_swap_b=0 $'
+  put apksim_swap_a 0; put apksim_swap_b 1; sleep 1
+  expect "settings swapped" "$(kept)" '^system/apksim_swap_a=0 system/apksim_swap_b=1 $'
+  "$ADB" disconnect "localhost:$ADB_PORT" >/dev/null 2>&1 || true
 fi
 stop again
 

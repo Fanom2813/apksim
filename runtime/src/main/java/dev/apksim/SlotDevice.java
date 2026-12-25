@@ -1,6 +1,7 @@
 package dev.apksim;
 
 import android.os.Environment;
+import apksim.relocated.com.google.common.collect.HashBasedTable;
 import apksim.relocated.com.google.common.collect.Table;
 import java.io.IOException;
 import java.io.Reader;
@@ -9,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -53,6 +55,14 @@ final class SlotDevice {
   /** What the settings file holds. */
   private static Map<String, String> saved;
   private static long nextCheck;
+  /**
+   * The three maps as they were at the last check that left nothing to write, or null: comparing them four times a second
+   * costs less than a {@link #snapshot}'s strings and order. Host's thread only.
+   */
+  private static Checked checked;
+
+  private record Checked(Map<String, Optional<Object>> global, Map<String, Optional<String>> secure,
+      Table<Integer, String, Optional<Object>> system) {}
 
   private SlotDevice() {}
 
@@ -97,6 +107,7 @@ final class SlotDevice {
     applySeeds(app, restarted);
     dir = d;
     saved = stored;
+    checked = null;
     flush();
     // Ctrl-C or SIGTERM on a cold launch, or the app's System.exit, end the JVM past every other flush: a value set
     // within the last 250 ms would be lost. A no-op once close() has run, so never the reset's defaults.
@@ -341,7 +352,18 @@ final class SlotDevice {
     long now = System.nanoTime();
     if (now - nextCheck < 0) return;
     nextCheck = now + CHECK_NANOS;
-    flushSettings();
+    Checked seen;
+    try {
+      Table<Integer, String, Optional<Object>> sys = system();
+      synchronized (sys) {
+        if (checked != null && !LazyBinderServices.healthInitialized() && global().equals(checked.global)
+            && secure().equals(checked.secure) && sys.equals(checked.system)) return;
+        seen = new Checked(new HashMap<>(global()), new HashMap<>(secure()), HashBasedTable.create(sys));
+      }
+    } catch (RuntimeException e) {
+      return;  // as in flushSettings
+    }
+    checked = flushSettings() ? seen : null;
   }
 
   /** Writes CookieManager's cookies, once the app has any use for them (ShadowSimCookieManager). */
@@ -358,21 +380,23 @@ final class SlotDevice {
    * Writes the settings if they changed. On the way out too (Host.exit, the launch's client hanging up); nothing once
    * close() has run (before Robolectric's reset after Host.run, which puts the defaults back).
    */
-  private static synchronized void flushSettings() {
+  private static synchronized boolean flushSettings() {
     if (LazyBinderServices.healthInitialized()) dev.apksim.health.Health.flush();  // Health Connect's records, kept beside these (health.store)
-    if (dir == null) return;
+    if (dir == null) return false;
     Map<String, String> now;
     try {
       now = changed(snapshot());
     } catch (RuntimeException e) {
-      return;  // a write on another thread meanwhile: the next check reads it again
+      return false;  // a write on another thread meanwhile: the next check reads it again
     }
-    if (now.equals(saved)) return;
+    if (now.equals(saved)) return true;
     try {
       write(dir.resolve(SETTINGS), now);
       saved = now;
+      return true;
     } catch (IOException e) {
       System.err.println("[apksim] could not save settings: " + e);
+      return false;
     }
   }
 

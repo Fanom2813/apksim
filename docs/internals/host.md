@@ -347,7 +347,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `lineAtOrBefore(ms, hz)`/`lineAfter` are exact for every rate (checked for 1-120 Hz). On the 120 Hz grid, `paceInner`
   aligns real-time wakes to the exact nanosecond grid (`k * 1e9 / 120`, avoiding the 9 ms quantization step while the
   looper clock still advances whole ms) and uses `parkPrecisely` (kernel park for most of the interval, finishing the
-  last ~0.25 ms without macOS's ~0.5-1.5 ms timer-coalescing overshoot) while animating.
+  last ~0.25 ms without macOS's ~0.5-1.5 ms timer-coalescing overshoot) while animating. Not when frames follow a display slower than
+  100 Hz: a frame that starts part of a millisecond late has 16.7 ms there, and the spin was 1 to 2% of a core (the same frames on a 60 Hz screen).
+- The window's CADisplayLink pauses itself once nobody asked for a vsync and no frame came for a second (`vsync:`), and the next `nativeUntilVsync`
+  starts it; until it is back that answers with the vsyncs it left off at. It was half of what a still window cost: a MyGo app 1.3 to 0.8% of a core.
+  A frame that is presented starts it too: under a rate cap nobody asks. `scripts/window-rest-check.py APK` (Mac, by hand).
+- `SlotDevice.tick` compares the settings' maps with copies four times a second, and makes the sorted map of strings only when they differ.
 - Native code gets a vsync's time on CLOCK_MONOTONIC, converted from System.nanoTime() (`alooper.c` `from_java_time`), never the app's uptime: on a Mac the two host
   clocks differ by the time it has slept, and the app's own is a third. Java's `Choreographer` still hands out the app's clock, which only moves with the loop.
 - Phone, foldable and tablet report a 24 dp status bar (taller for a top cutout) and 24 dp gesture-nav inset (Robolectric's `SystemUi`, set

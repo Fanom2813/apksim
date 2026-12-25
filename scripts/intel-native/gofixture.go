@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sync"
+	"time"
 	"unsafe"
 )
 
@@ -110,5 +111,29 @@ func GoSignals() (r C.int) {
 }
 
 var far = uintptr(0x7000_0000) // macOS maps nothing below 4 GB
+
+// GoClock: the time is read without a system call (bionic_vdso), which is a signal: 1 when 100000 readings
+// take under 0.2 s, 2 when it goes forward as a sleep does, 4 when the date is a date.
+//
+//export GoClock
+func GoClock() C.int {
+	r := 0
+	start := time.Now()
+	for i := 0; i < 100000; i++ {
+		time.Now()
+	}
+	if time.Since(start) < 200*time.Millisecond {
+		r |= 1
+	}
+	start = time.Now()
+	time.Sleep(20 * time.Millisecond)
+	if d := time.Since(start); d >= 20*time.Millisecond && d < 2*time.Second {
+		r |= 2
+	}
+	if y := start.Year(); y >= 2024 && y < 2100 {
+		r |= 4
+	}
+	return C.int(r)
+}
 
 func main() {}

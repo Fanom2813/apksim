@@ -1,4 +1,4 @@
-// Two places where HWUI's CPU pipeline does the work of an earlier frame again (HwuiPatch.java; docs/internals/rendering.md
+// Two places where HWUI's CPU pipeline does the work of an earlier frame again, and a Bitmap's memory (HwuiPatch.java; docs/internals/rendering.md
 // "What HWUI's CPU pipeline drew again"). Each is a virtual method of the library Robolectric ships, whose entry in the
 // class's vtable is replaced by a function here that calls the original.
 //
@@ -7,6 +7,7 @@
 // the build they were checked against (scripts/hwui-patch-check.py says when Robolectric brings another).
 #include <jni.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,8 @@ static const char *const NAMES[] = {
     "__ZTV" BLUR,
     "__ZNK" BLUR "10filterMaskEP13SkMaskBuilderRK6SkMaskRK8SkMatrixP8SkIPoint",
     "__ZN13SkMaskBuilder10AllocImageEmNS_9AllocTypeE",
+    "__ZN7android6bitmap8toBitmapEx",
+    "__ZN10SkPixelRef19notifyPixelsChangedEv",
 };
 // Its LC_UUID, which the linker makes from the contents.
 #ifdef __x86_64__
@@ -34,7 +37,7 @@ static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0x6D, 0x55, 0x55, 0x31, 0x
 #else
 static const uint8_t LIBRARY[16] = {0x4C, 0x4C, 0x44, 0xAA, 0x55, 0x55, 0x31, 0x44, 0xA1, 0x43, 0x5C, 0x91, 0xFE, 0xA9, 0x0A, 0x43};
 #endif
-enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, COUNT };
+enum { PIPELINE_VTABLE, RENDER_LAYERS, CLEAR_QUEUE, BLUR_VTABLE, FILTER_MASK, ALLOC_IMAGE, TO_BITMAP, NOTIFY_CHANGED, COUNT };
 
 // ---- The layer queue. CanvasContext queues each hardware layer whose content changed, and the pipeline draws the queued
 // layers before the frame. The OpenGL and Vulkan pipelines then clear the queue; SkiaCpuPipeline.cpp does not
@@ -223,6 +226,19 @@ static bool filter_mask_once(const void *filter, Mask *dst, const Mask *src, con
   return true;
 }
 
+// ---- A Bitmap's own memory. The pictures of an app that draws with OpenGL are read from the GPU into the Bitmap its view
+// shows (NativeWindows.fill), not into a buffer that is then copied there. An android::Bitmap is an SkPixelRef, whose fields
+// these are (its constructor's stores, the same on both processors).
+typedef struct {
+  void *vtable[3];
+  int32_t references, width, height;
+  uint8_t *pixels;
+  size_t row_bytes;
+} PixelRef;
+_Static_assert(offsetof(PixelRef, width) == 0x1c && offsetof(PixelRef, pixels) == 0x28 && offsetof(PixelRef, row_bytes) == 0x30, "SkPixelRef");
+static PixelRef *(*to_bitmap)(int64_t handle);  // Bitmap.getNativeInstance's
+static void (*notify_changed)(PixelRef *);
+
 // ---- Installing them.
 
 // The addresses of NAMES in a loaded image; none when it is not LIBRARY.
@@ -283,7 +299,34 @@ static jint install(void) {
   filter_mask = (bool (*)(const void *, Mask *, const Mask *, const float *, int32_t *))found[FILTER_MASK];
   alloc_image = (uint8_t *(*)(size_t, int))found[ALLOC_IMAGE];
   if (alloc_image && replace(found[BLUR_VTABLE], found[FILTER_MASK], filter_mask_once)) done |= 2;
+  to_bitmap = (PixelRef *(*)(int64_t))found[TO_BITMAP];
+  notify_changed = (void (*)(PixelRef *))found[NOTIFY_CHANGED];
   return done;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_apksim_HwuiPatch_nativeDirect(JNIEnv *env, jclass cls) {
+#ifdef __x86_64__
+  return to_bitmap && notify_changed;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+// The address of the pixels of a Bitmap that is not recycled, 4 bytes each with no space between the rows, or 0. Only on
+// an Intel Mac, where it was tested.
+JNIEXPORT jlong JNICALL Java_dev_apksim_HwuiPatch_nativePixels(JNIEnv *env, jclass cls, jlong handle, jint width, jint height) {
+#ifdef __x86_64__
+  if (!to_bitmap || !notify_changed || !handle) return 0;
+  PixelRef *b = to_bitmap(handle);
+  return b->width == width && b->height == height && b->row_bytes == (size_t)width * 4 ? (jlong)(uintptr_t)b->pixels : 0;
+#else
+  return 0;
+#endif
+}
+
+// Its pixels were written: Skia keeps things by a number that changes with them.
+JNIEXPORT void JNICALL Java_dev_apksim_HwuiPatch_nativeChanged(JNIEnv *env, jclass cls, jlong handle) {
+  if (to_bitmap && notify_changed) notify_changed(to_bitmap(handle));
 }
 
 // Once: bit 0 when the layer queue is cleared, bit 1 when blurred masks are kept.

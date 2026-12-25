@@ -22,7 +22,7 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 
 | | Result |
 |---|---|
-| Flutter test app, release build | 37 of 39 checks pass. The others want a steady 120 fps without a window, and no slow frame at the start. In a window it draws about 60, as the screen does |
+| Flutter test app, release build | 38 of 39 checks pass. The other wants a steady 120 fps while scrolling without a window; animations have it. In a window it draws 60, as the screen does, for about half a core |
 | Flutter apps: LocalSend, Tu Expense | Open and draw their first screen |
 | React Native apps: Demodulate, Jitsi Meet | Open and draw their first screen |
 | Launch of the test app | 1.75 s, 2.8 s without the startup cache (`scripts/train.sh`) |

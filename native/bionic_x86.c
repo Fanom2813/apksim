@@ -66,6 +66,76 @@ static void answer_raw_calls(void) {
   sigaction(SIGSYS, &sa, &before_sys);
 }
 
+// Linux's vDSO: the library the kernel maps into every process, in which Go's runtime finds clock_gettime and
+// gettimeofday (AT_SYSINFO_EHDR in /proc/self/auxv; runtime/vdso_linux.go), so that reading the time is a call. Without
+// one each reading is a system call, a signal here: two thirds of those of an app in Go that shows a blinking cursor.
+// This is as much of an ELF image as such a reader looks at. The symbols' values are distances to the functions below.
+// There is no __vdso_getrandom, whose callers keep a state the kernel lays out: they make the system call.
+static int (*clock_now)(int, struct timespec *);  // bionic.c's, looked up once (vdso_make)
+static int (*day_now)(void *, void *);
+static long vdso_clock_gettime(int id, struct timespec *t) {
+  int kept = errno;
+  long r = clock_now(id, t) ? failed() : 0;
+  errno = kept;
+  return r;
+}
+static long vdso_gettimeofday(void *t, void *zone) {
+  int kept = errno;
+  long r = day_now(t, zone) ? failed() : 0;
+  errno = kept;
+  return r;
+}
+enum { VDSO_SYMBOLS = 3 };  // the empty one first
+static struct {
+  struct { uint8_t ident[16]; uint16_t type, machine; uint32_t version; uint64_t entry, phoff, shoff; uint32_t flags; uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx; } head;
+  struct { uint32_t type, flags; uint64_t offset, vaddr, paddr, filesz, memsz, align; } segments[2];
+  struct { int64_t tag; uint64_t value; } dynamic[9];
+  struct { uint32_t name; uint8_t info, other; uint16_t section; uint64_t value, size; } symbols[VDSO_SYMBOLS];
+  struct { uint16_t version, flags, index, count; uint32_t hash, aux, next; uint32_t name, name_next; } defined;
+  uint32_t hash[2 + 1 + VDSO_SYMBOLS];  // one bucket, and the chain through every symbol
+  uint16_t versions[VDSO_SYMBOLS];
+  char names[64];
+} vdso;
+static void vdso_make(void) {
+  *(void **)&clock_now = bionic_lookup("clock_gettime"), *(void **)&day_now = bionic_lookup("gettimeofday");
+#define AT(field) ((uint64_t)((uint8_t *)&vdso.field - (uint8_t *)&vdso))
+  static const char names[] = "\0__vdso_clock_gettime\0__vdso_gettimeofday\0LINUX_2.6";
+  _Static_assert(sizeof names <= sizeof vdso.names, "the vDSO's names");
+  enum { CLOCK = 1, DAY = CLOCK + sizeof "__vdso_clock_gettime", VERSION = DAY + sizeof "__vdso_gettimeofday" };
+  memcpy(vdso.names, names, sizeof names);
+  memcpy(vdso.head.ident, "\177ELF\2\1\1", 7);
+  vdso.head.type = 3, vdso.head.machine = 62, vdso.head.version = 1;  // ET_DYN, EM_X86_64
+  vdso.head.phoff = AT(segments), vdso.head.ehsize = sizeof vdso.head, vdso.head.phentsize = sizeof vdso.segments[0], vdso.head.phnum = 2;
+  vdso.segments[0].type = 1, vdso.segments[0].flags = 4;  // PT_LOAD, all of it
+  vdso.segments[0].filesz = vdso.segments[0].memsz = sizeof vdso, vdso.segments[0].align = 8;
+  vdso.segments[1].type = 2, vdso.segments[1].flags = 4;  // PT_DYNAMIC
+  vdso.segments[1].offset = vdso.segments[1].vaddr = vdso.segments[1].paddr = AT(dynamic);
+  vdso.segments[1].filesz = vdso.segments[1].memsz = sizeof vdso.dynamic, vdso.segments[1].align = 8;
+  const uint64_t dynamic[][2] = {{4 /* DT_HASH */, AT(hash)}, {5 /* DT_STRTAB */, AT(names)}, {6 /* DT_SYMTAB */, AT(symbols)},
+                                 {10 /* DT_STRSZ */, sizeof names}, {11 /* DT_SYMENT */, sizeof vdso.symbols[0]}, {0x6ffffff0 /* DT_VERSYM */, AT(versions)},
+                                 {0x6ffffffc /* DT_VERDEF */, AT(defined)}, {0x6ffffffd /* DT_VERDEFNUM */, 1}, {0, 0}};
+  _Static_assert(sizeof dynamic == sizeof vdso.dynamic, "the vDSO's dynamic table");
+  memcpy(vdso.dynamic, dynamic, sizeof dynamic);
+  void *const functions[VDSO_SYMBOLS] = {NULL, (void *)vdso_clock_gettime, (void *)vdso_gettimeofday};
+  const uint32_t name[VDSO_SYMBOLS] = {0, CLOCK, DAY};
+  for (int i = 1; i < VDSO_SYMBOLS; i++) {
+    vdso.symbols[i].name = name[i], vdso.symbols[i].info = 1 << 4 | 2, vdso.symbols[i].section = 1;  // STB_GLOBAL, STT_FUNC
+    vdso.symbols[i].value = (uint64_t)functions[i] - (uint64_t)&vdso;
+    vdso.versions[i] = 2;
+  }
+  vdso.defined.version = 1, vdso.defined.index = 2, vdso.defined.count = 1, vdso.defined.hash = 0x3ae75f6;  // ELF's hash of LINUX_2.6
+  vdso.defined.aux = 20, vdso.defined.name = VERSION;
+  vdso.hash[0] = 1, vdso.hash[1] = VDSO_SYMBOLS;
+  vdso.hash[2] = 1;  // the bucket: symbol 1, then 2, then the end
+  vdso.hash[3 + 1] = 2;
+#undef AT
+}
+const void *bionic_vdso(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, vdso_make);
+  return &vdso;
+}
+
 // An alternate signal stack for this thread, so that native code that overflows its own is reported (issue 876), as
 // jnibridge.c gives one: with an unreadable page below, and freed with the thread. There each thread gets it at its first
 // call into ELF code, through the trampolines. Here Java calls such code directly, so a thread gets it as it loads a

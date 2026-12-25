@@ -1169,7 +1169,9 @@ public class Host {
     long hz = effectiveGridHz();
     // A timed drag wants a frame at every vsync (its next move), whether or not the app asked for one yet.
     boolean wanted = vsyncWanted() || drag != null && !OFF_VSYNC_FRAMES;
+    boolean slowDisplay = false;
     if (followsDisplay() && wanted && SimWindow.untilVsync() >= 0) {
+      slowDisplay = SimWindow.vsyncPeriodNanos() > 10_000_000L;
       // Just after the vsync, so the frame is ready well before the next one, where the screen shows it.
       long now = System.nanoTime();
       // One that came during a turn begun before it has not had its frame: the next turn, at once, runs it.
@@ -1200,7 +1202,8 @@ public class Host {
     }
     if (!wanted && quiet && idleWait(clockSynced)) return;
     if (wait > 50_000L && wakeCount.get() == turnWakes && (heldQuery != null || Control.QUEUE.isEmpty())) {
-      if (wanted && hz >= 120) parkPrecisely(System.nanoTime() + wait);
+      // At 60 Hz a frame has 16.7 ms: one that starts part of a millisecond late is still in time, and nothing spins.
+      if (wanted && hz >= 120 && !slowDisplay) parkPrecisely(System.nanoTime() + wait);
       else LockSupport.parkNanos(wait);
     }
   }
@@ -1237,6 +1240,7 @@ public class Host {
   private static final class Memory {
     private static final long GROWTH = Long.getLong("apksim.idleGcMB", 64) << 20;
     private static final boolean IDLE_GPU_TRIM = !"false".equals(System.getProperty("apksim.idleGpuTrim"));
+    private static final boolean IDLE_PICTURE_TRIM = !"false".equals(System.getProperty("apksim.idlePictureTrim"));
     /** A still screen for this long is idle: the heap's unused pages go back to the system (HeapTrim). 0: never. */
     private static final long TRIM_AFTER_NANOS = Long.getLong("apksim.idleTrimMs", 3000) * 1_000_000L;
     private long busySince = System.nanoTime();
@@ -1279,7 +1283,13 @@ public class Host {
         trimmed = true;
         trimAt = now;
         trimFloor = -1;
-        if (IDLE_GPU_TRIM) trimGpuAndHwui(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, hw);
+        if (IDLE_GPU_TRIM) {
+          trimGpuAndHwui(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, hw);  // waits for a frame under way
+          if (IDLE_PICTURE_TRIM) {
+            SimWindow.trim();
+            NativeWindows.trim();
+          }
+        }
         long idleFp = firstIdleDone && lastFullTrimFp > 0 && now - lastFullTrimAt >= FULL_RETRIM_COOLDOWN_NANOS
             ? Footprint.bytes() : -1;
         boolean grew = idleFp > 0 && idleFp - lastFullTrimFp > FULL_RETRIM_GROWTH;
