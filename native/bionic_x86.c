@@ -7,7 +7,9 @@
 #include "elfloader.h"
 #include <jni.h>
 #include <errno.h>
+#include <dlfcn.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -208,6 +210,20 @@ __asm__(
     "  movq %rax, %rdi\n"
     "  jmp *%rdx\n");
 
+// ---------------------------------------------------------------- the host's functions
+// An Intel Mac's libraries have some functions twice: opendir is Mac OS X 10.4's, whose folders readdir gives with 32-bit
+// inode numbers, and opendir$INODE64 is the one every program is compiled against. dlsym takes the name as it is, so
+// it is asked for the newer one first. Apple Silicon has only the newer ones, by the plain names.
+void *x86_host_symbol(void *lib, const char *name) {
+  static const char *const newer[] = {"$INODE64", "$DARWIN_EXTSN", "$1050"};
+  char full[256];
+  for (int i = 0; i < 3; i++) {
+    void *p = snprintf(full, sizeof full, "%s%s", name, newer[i]) < (int)sizeof full ? dlsym(lib, full) : NULL;
+    if (p) return p;
+  }
+  return dlsym(lib, name);
+}
+
 // ---------------------------------------------------------------- symbol table
 void *elf_tls_get_addr(void *index);  // elfloader.c
 
@@ -217,6 +233,10 @@ typedef struct { const char *name; void *fn; } Entry;
 void *x86_lookup(const char *name) {
   static const Entry table[] = {
       E("__tls_get_addr", elf_tls_get_addr), E("_Unwind_Resume", bionic_unwind_resume),
+      // Android's x86_64 jmp_buf is 88 bytes, and macOS's setjmp writes 92 (the alternate signal stack's flags last): over
+      // what an image decoder keeps after it. Without the signal mask it writes 78.
+      E("setjmp", _setjmp), E("_setjmp", _setjmp), E("sigsetjmp", _setjmp),
+      E("longjmp", _longjmp), E("_longjmp", _longjmp), E("siglongjmp", _longjmp),
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(table[i].name, name)) return table[i].fn;

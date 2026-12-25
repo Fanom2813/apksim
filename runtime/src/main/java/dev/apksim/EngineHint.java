@@ -54,7 +54,7 @@ final class EngineHint {
 
   /** droidsim runs on macOS arm64 and Linux x86_64 (`android --help`). */
   private static boolean hostHasOne() {
-    return System.getProperty("os.name", "").startsWith("Mac") || "amd64".equals(System.getProperty("os.arch"));
+    return (System.getProperty("os.name", "").startsWith("Mac") ? "aarch64" : "amd64").equals(System.getProperty("os.arch"));
   }
 
   /** Whether a failure is of a kind another engine would not have: in its cause chain, as frameworks wrap them. */

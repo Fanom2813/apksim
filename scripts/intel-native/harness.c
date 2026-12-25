@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
                                   {"fx_stdio_and_math", 1}, {"fx_clock_and_sleep", 1}, {"fx_pthread_key_and_once", 1},
                                   {"fx_static_init", 1}, {"fx_stat_layout", 31}, {"fx_open_flags", 15}, {"fx_epoll_events", 7},
                                   {"fx_uname_machine", 1}, {NULL, 0}};
-  static const Check modern[] = {{"mod_thread_locals", 7}, {"mod_file_calls", 63}, {"mod_process_calls", 7}, {"mod_futexes", 31}, {NULL, 0}};
+  static const Check modern[] = {{"mod_thread_locals", 7}, {"mod_file_calls", 63}, {"mod_process_calls", 7}, {"mod_futexes", 31}, {"mod_setjmp", 7}, {"mod_folders", 7}, {NULL, 0}};
   Module *m = load(argv[1], "libc++_shared.so") ? load(argv[1], "libfixture.so") : NULL;
   int failed = m ? run(m, fixture) : 1;
   m = load(argv[1], "libmodern.so");

@@ -26,6 +26,9 @@ final class EngineHintCheck {
     for (Throwable t : apps) check("not named after " + t.getClass().getName() + ": " + t.getMessage(), !EngineHint.enginesOwn(t));
     check("nothing without a failure", EngineHint.of(null) == null);
     System.setProperty("os.name", "Mac OS X");
+    System.setProperty("os.arch", "x86_64");
+    check("not on an Intel Mac, where droidsim does not run", EngineHint.of(ours[0]) == null);
+    System.setProperty("os.arch", "aarch64");
     check("the line", EngineHint.LINE.equals(EngineHint.of(ours[0])) && EngineHint.LINE.contains("--engine droidsim"));
     System.setProperty("os.name", "Linux");
     System.setProperty("os.arch", "aarch64");

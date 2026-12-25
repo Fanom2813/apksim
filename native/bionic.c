@@ -2067,6 +2067,10 @@ static const Entry table[] = {
 
 #ifdef __x86_64__
 void *x86_lookup(const char *name);  // bionic_x86.c
+void *x86_host_symbol(void *lib, const char *name);
+#define host_symbol x86_host_symbol
+#else
+#define host_symbol dlsym
 #endif
 void *bionic_lookup(const char *name) {
   a_stdin = stdin;
@@ -2117,9 +2121,9 @@ void *bionic_lookup(const char *name) {
     for (int i = 0; i < 4; i++) {
       void *lib = atomic_load(&libs[i]);
       if (!lib) atomic_store(&libs[i], lib = dlopen(files[i], RTLD_LAZY | RTLD_LOCAL));
-      void *p = lib ? dlsym(lib, name) : NULL;
+      void *p = lib ? host_symbol(lib, name) : NULL;
       if (p) return p;
     }
   }
-  return native_fallthrough && bionic_host_has(name) ? dlsym(RTLD_DEFAULT, name) : NULL;
+  return native_fallthrough && bionic_host_has(name) ? host_symbol(RTLD_DEFAULT, name) : NULL;
 }

@@ -27,8 +27,9 @@ cc clang -O2 -dynamiclib -Wno-deprecated-declarations ${ELF_FLAGS[@]+"${ELF_FLAG
   -framework AudioToolbox "$ROOT/native/aaudio.c" -o "$ROOT/work/runtime/libelfloader.dylib.new" "$ROOT/native/elfloader.c" "$ROOT/native/bionic.c" "$ROOT/native/bionic_common.c" "$ROOT/native/bionic_signals.c" "$ROOT/native/bionic_libc.c" "$ROOT/native/bionic_fts.c" "$ROOT/native/bionic_sys.c" "$ROOT/native/bionic_wchar.c" "$ROOT/native/bionic_net.c" "$ROOT/native/bionic_events.c" "$ROOT/native/bionic_inotify.c" "${ELF_BRIDGE[@]}" "$ROOT/native/jnigraphics.c" "$ROOT/native/nativegl.c" "$ROOT/native/msaaresolve.c" "$ROOT/native/externaltex.c" "$ROOT/native/hwbuffer.c" "$ROOT/native/assets.c" "$ROOT/native/alooper.c" "$ROOT/native/atrace.c" "$ROOT/native/sharedmem.c" "$ROOT/native/crashnotes.c" "${ELF_SYS[@]}" "$ROOT/native/nativeactivity.c"
 cc clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" -framework Metal -framework Foundation \
   -o "$ROOT/work/runtime/libgpushader.dylib.new" "$ROOT/native/gpushader.m"
-# ANGLE's compiled shaders kept between launches: loaded with ANGLE (nativegl.c).
-cc clang -O2 -fobjc-arc -dynamiclib -Wall -lz -framework Metal -framework Foundation \
+# ANGLE's compiled shaders kept between launches: loaded with ANGLE (nativegl.c). (-L: macOS's zlib, not one in
+# /usr/local/lib, which the linker looks in first and an Intel Mac's Homebrew and installers fill.)
+cc clang -O2 -fobjc-arc -dynamiclib -Wall -L"$(xcrun --show-sdk-path)/usr/lib" -lz -framework Metal -framework Foundation \
   -o "$ROOT/work/runtime/libglcache.dylib.new" "$ROOT/native/glcache.m"
 cc clang -O2 -fobjc-arc -dynamiclib -I"$JDK/include" -I"$JDK/include/darwin" \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -framework Accelerate \

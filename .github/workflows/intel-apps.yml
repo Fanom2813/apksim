@@ -58,7 +58,7 @@ jobs:
       - run: scripts/setup.sh --no-train
       - name: Test APK
         run: |
-          source scripts/jdk.sh
+          ROOT="$PWD"; source scripts/jdk.sh
           cd testapks/composeapp && JAVA_HOME="$JDK" ./gradlew -q :app:assembleDebugAndroidTest
       - name: Startup cache (launches are slow without it, not wrong)
         timeout-minutes: 10
@@ -108,7 +108,7 @@ jobs:
           fi
           ./apksim gles status
           system_profiler SPDisplaysDataType | sed -n 1,20p
-          source scripts/jdk.sh; echo "JAVA_HOME=$JDK" >> "$GITHUB_ENV"; echo "$JDK/bin" >> "$GITHUB_PATH"
+          ROOT="$PWD"; source scripts/jdk.sh; echo "JAVA_HOME=$JDK" >> "$GITHUB_ENV"; echo "$JDK/bin" >> "$GITHUB_PATH"
           mkdir -p results
       - name: Native checks
         if: env.WANTED == 'true' && matrix.part == 'native'

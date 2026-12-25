@@ -137,7 +137,7 @@ public final class CrashCheck {
     check("launcher: no other library's", lacks.stream().noneMatch(l -> l.contains("libother")));
     check("launcher: the known gaps", has(lacks, "[apksim] known gaps in this run: manifest: sharedUserId is ignored"));
     // An app that had not drawn and had called a missing function: the other engine is named (EngineHint), else not.
-    boolean hasOne = System.getProperty("os.name").startsWith("Mac") || "amd64".equals(System.getProperty("os.arch"));
+    boolean hasOne = (System.getProperty("os.name").startsWith("Mac") ? "aarch64" : "amd64").equals(System.getProperty("os.arch"));
     check("launcher: the other engine before the first frame", hasOne == lacks.stream().anyMatch(l -> l.contains("--engine droidsim")));
     Files.writeString(dir.resolve("first-frame"), "");
     check("launcher: not after it", run(launcher, dir.resolve("hs_err_pid7.log")).stream().noneMatch(l -> l.contains("--engine droidsim")));
