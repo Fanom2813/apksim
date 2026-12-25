@@ -139,6 +139,7 @@ void *common_lookup(const char *name);
 void bionic_set_errno(int host);       // errno, and the copy Android code reads (macOS)
 int bionic_log(int priority, const char *tag, const char *message);  // a line of Android's log: stderr and logcat; 1
 #ifdef __x86_64__
+const void *bionic_vdso(void);  // bionic_x86.c: the library with the clock that Go reads, on an Intel Mac
 int bionic_is_go_asking(const char *name, const void *caller);  // linux/bionic_linux.c, bionic_x86.c: dlsym then answers NULL
 #endif
 #if defined(__linux__) && defined(__x86_64__)

@@ -116,6 +116,15 @@ another, HWUI stays as shipped and a line says `HWUI is not patched as expected`
 check) fails when Robolectric brings one. More than 128 different path shadows on one screen push each other out, and
 none is kept.
 
+**A native window's picture** (Intel Macs). The same library's symbol table gives `android::bitmap::toBitmap`, and with it the memory of a
+Bitmap. `NativeWindows.fill` hands native EGL that of a picture nobody reads, and `read_frame` (`nativegl.c`) puts the frame there, where it went
+into a buffer that `copyPixelsFromBuffer` copied from. The width, height and row length found there must be the Bitmap's; else, and
+with another build of the library or `-Dapksim.hwui=stock`, frames are copied as before. `PicturePool.spare` with the queued picture then takes the first
+free one, not the next, so fewer are made. Flutter's animation page in a window on a 2018 MacBook Pro, three interleaved runs each at 60 fps: 54.6 to 58.0%
+of a core, 63.7 to 67.7% before; without a window 119 to 120 frames a second, 97 to 101 before. What a frame still costs there: the copy out of the
+GPU's buffer, the window background's fill and the picture's draw (HWUI), and the copy into the window's IOSurface. Not done: Apple Silicon, where the fields are at
+the same places (read in its library) but nothing was run, and Java's EGL (`EglWindow`).
+
 Not done: Linux, whose library has no symbol table to find the names in. What is left of a path's shadow is its rasterizing, a clip
 around the card in some toolkits, and the blend. Elevation shadows are not blurred masks and cost what they did.
 

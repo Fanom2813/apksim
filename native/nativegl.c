@@ -61,7 +61,7 @@ typedef struct {
 // ---------------------------------------------------------------- Java (dev.apksim.NativeWindows)
 static JavaVM *vm;
 static jclass helper;
-static jmethodID m_dir, m_open, m_size, m_format, m_covers, m_post, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id, m_shaders;
+static jmethodID m_dir, m_open, m_size, m_format, m_covers, m_post, m_fill, m_close, m_bgra, m_surface, m_java_windows, m_display_ended, m_id, m_shaders;
 
 void nativegl_init(void *jenv) {
   JNIEnv *env = jenv;
@@ -79,7 +79,8 @@ void nativegl_init(void *jenv) {
   m_format = !m_size ? NULL : (*env)->GetStaticMethodID(env, c, "format", "(Ljava/lang/Object;)I");
   m_covers = !m_format ? NULL : (*env)->GetStaticMethodID(env, c, "covers", "(Ljava/lang/Object;)Z");
   m_post = !m_covers ? NULL : (*env)->GetStaticMethodID(env, c, "post", "(Ljava/lang/Object;Ljava/nio/ByteBuffer;IIZJ)V");
-  m_close = !m_post ? NULL : (*env)->GetStaticMethodID(env, c, "close", "(Ljava/lang/Object;)V");
+  m_fill = !m_post ? NULL : (*env)->GetStaticMethodID(env, c, "fill", "(Ljava/lang/Object;II)J");
+  m_close = !m_fill ? NULL : (*env)->GetStaticMethodID(env, c, "close", "(Ljava/lang/Object;)V");
   m_bgra = !m_close ? NULL : (*env)->GetStaticMethodID(env, c, "bgra", "()Z");
   m_surface = !m_bgra ? NULL : (*env)->GetStaticMethodID(env, c, "surface", "(Ljava/lang/Object;)Landroid/view/Surface;");
   m_java_windows = !m_surface ? NULL : (*env)->GetStaticMethodID(env, c, "javaWindows", "(J)Ljava/lang/Object;");
@@ -992,6 +993,13 @@ static EGLSurface e_create_platform_window_surface(EGLDisplay display, EGLConfig
   return e_create_window_surface(display, config, native, NULL);
 }
 
+// The memory of the picture that shows the next frame, or NULL: post's then with no buffer.
+static uint8_t *picture(JNIEnv *env, Window *w, int width, int height) {
+  jvalue a[3] = {{.l = w->java}, {.i = width}, {.i = height}};
+  jlong at = (*env)->CallStaticLongMethodA(env, helper, m_fill, a);
+  return threw(env, "ANativeWindow") ? NULL : (uint8_t *)(uintptr_t)at;
+}
+
 static void surface_buffers_free(JNIEnv *env, WinSurface *ws) {
   if (env && ws->buffer) (*env)->DeleteGlobalRef(env, ws->buffer);
   ws->buffer = NULL;
@@ -1194,10 +1202,14 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_gl_Gl_00024Native_readFrame(JNIEnv *e
 }
 #endif
 
-// Reads the pbuffer into ws->pixels, top row first, in a Bitmap's byte order, leaving the context's state as it was.
-static int read_frame(JNIEnv *env, WinSurface *ws) {
+// Reads the pbuffer into the picture to show, else into ws->pixels, top row first, in a Bitmap's byte order, leaving the
+// context's state as it was. *buffer is what post takes.
+static int read_frame(JNIEnv *env, WinSurface *ws, jobject *buffer) {
   size_t stride = (size_t)ws->w * 4;
-  if (!ws->pixels || ws->buffer_w != ws->w || ws->buffer_h != ws->h) {
+  uint8_t *pixels = picture(env, ws->window, ws->w, ws->h);
+  if (pixels) {
+    if (ws->pixels) surface_buffers_free(env, ws);
+  } else if (!ws->pixels || ws->buffer_w != ws->w || ws->buffer_h != ws->h) {
     surface_buffers_free(env, ws);
     ws->pixels = malloc(stride * ws->h);
     if (!ws->pixels) return 0;
@@ -1208,6 +1220,8 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     ws->buffer_w = ws->w;
     ws->buffer_h = ws->h;
   }
+  *buffer = pixels ? NULL : ws->buffer;
+  if (!pixels) pixels = ws->pixels;
   int swap = bgra(env);
   // An opaque view shows the pixels whatever alpha the app left in them. Asked before the lock, as it calls Java.
   uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
@@ -1237,9 +1251,9 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   }
   int as_bgra = swap && ws->bgra_read, upright = 0;
 #ifdef INTEL_MAC
-  upright = read_by_buffer((void *(*)(const char *))real.GetProcAddress, ws->w, ws->h, swap, opaque, (uint32_t *)ws->pixels);
+  upright = read_by_buffer((void *(*)(const char *))real.GetProcAddress, ws->w, ws->h, swap, opaque, (uint32_t *)pixels);
 #endif
-  if (!upright) real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, ws->pixels);
+  if (!upright) real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, pixels);
   if (ws->es3) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, skip_pixels);
     if (skip_rows) real.glPixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
@@ -1251,7 +1265,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
   gles_unlock();
   // OpenGL's first row is the bottom one.
   for (int y = 0; !upright && y < (ws->h + 1) / 2; y++) {
-    uint32_t *top = (uint32_t *)(ws->pixels + stride * y), *bottom = (uint32_t *)(ws->pixels + stride * (ws->h - 1 - y));
+    uint32_t *top = (uint32_t *)(pixels + stride * y), *bottom = (uint32_t *)(pixels + stride * (ws->h - 1 - y));
     for (int x = 0; x < ws->w; x++) {
       uint32_t from_top = top[x] | opaque;
       top[x] = bottom[x] | opaque;
@@ -1259,7 +1273,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     }
   }
   if (swap && !as_bgra && !upright) {
-    pixels_swap((uint32_t *)ws->pixels, (const uint32_t *)ws->pixels, (size_t)ws->w * ws->h, 0);
+    pixels_swap((uint32_t *)pixels, (const uint32_t *)pixels, (size_t)ws->w * ws->h, 0);
   }
   return 1;
 }
@@ -1305,7 +1319,8 @@ static EGLBoolean e_swap_buffers(EGLDisplay display, EGLSurface surface) {
   } else {
     JNIEnv *env = env_for_call();
     jthrowable app = hold(env);
-    if (env && read_frame(env, ws)) post(env, ws->window, ws->buffer, ws->w, ws->h, ws->interval, ws->time);
+    jobject buffer = NULL;
+    if (env && read_frame(env, ws, &buffer)) post(env, ws->window, buffer, ws->w, ws->h, ws->interval, ws->time);
     let_go(env, app);
     follow_window(ws);
   }

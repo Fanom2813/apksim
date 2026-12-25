@@ -1327,7 +1327,11 @@ static int open_auxv(void) {
   enum { HWCAP = 0x1b2e7fb };
 #endif
   const uint64_t aux[][2] = {{6 /* AT_PAGESZ */, A_PAGE}, {16 /* AT_HWCAP */, HWCAP}, {17 /* AT_CLKTCK */, 100},
-                             {23 /* AT_SECURE */, 0}, {26 /* AT_HWCAP2 */, 0}, {0, 0}};
+                             {23 /* AT_SECURE */, 0}, {26 /* AT_HWCAP2 */, 0},
+#ifdef __x86_64__
+                             {33 /* AT_SYSINFO_EHDR */, (uint64_t)bionic_vdso()},
+#endif
+                             {0, 0}};
   int fds[2];
   if (pipe(fds)) return -1;
   ssize_t n = write(fds[1], aux, sizeof aux);

@@ -65,6 +65,8 @@ final class NativeWindows {
     private int opened;  // under OPEN: calls of open less those of close
     /** The picture the view shows from the next vsync on. Guarded by this. */
     private Bitmap queued;
+    /** The picture native code is writing ({@link #fill}); not the pool's then to give or free. Guarded by this. */
+    private Bitmap filling;
     private long turn;  // the queued picture's (VideoSurfaces.turn). Guarded by this
     private boolean closed;  // guarded by this: native code has let go of it
 
@@ -73,9 +75,13 @@ final class NativeWindows {
       this.target = target;
     }
 
-    private void fill(Bitmap b, ByteBuffer pixels) {
+    private void alpha(Bitmap b) {
       boolean alpha = !covers(this);
       if (b.hasAlpha() != alpha) b.setHasAlpha(alpha);
+    }
+
+    private void fill(Bitmap b, ByteBuffer pixels) {
+      alpha(b);
       pixels.position(0);
       b.copyPixelsFromBuffer(pixels);
     }
@@ -175,17 +181,39 @@ final class NativeWindows {
   }
 
   /**
+   * The address of the picture the next frame of [width] x [height] pixels can be written into, as {@link #post} takes
+   * them, or 0: then the caller has a buffer of its own. Its post is given no buffer. One thread at a time draws to a
+   * window. The picture stays though the window is closed meanwhile.
+   */
+  static long fill(Object window, int width, int height) {
+    Window w = (Window) window;
+    SurfaceTarget t = w.target;
+    if (t == null || width <= 0 || height <= 0 || !t.open() || !t.keeps()) return 0;
+    synchronized (w) {
+      if (w.closed) return 0;
+      if (w.filling == null || w.filling.getWidth() != width || w.filling.getHeight() != height) {
+        w.filling = w.pictures.spare(width, height, w.queued);
+      }
+      long at = HwuiPatch.pixels(w.filling);
+      if (at == 0) w.filling = null;
+      return at;
+    }
+  }
+
+  /**
    * A frame of [width] x [height] pixels in a Bitmap's byte order, top row first: shown by the view of the window's
    * Surface from Host's next vsync on. With [wait] it first waits for the display to take the frame before it, but in a
    * test run, which draws as fast as it can, and on the main thread, which gives the vsyncs. An ImageReader, a
    * SurfaceTexture no view shows and an encoder have it, with [time] (nanoseconds, or InputSurface.NOW), on return: no
-   * display takes those, so nothing waits for one, but for an encoder to have room.
+   * display takes those, so nothing waits for one, but for an encoder to have room. [pixels] null: they are in {@link #fill}'s
+   * picture.
    */
   static void post(Object window, ByteBuffer pixels, int width, int height, boolean wait, long time) {
     Window w = (Window) window;
     SurfaceTarget t = w.target;
     if (t == null || width <= 0 || height <= 0 || !t.open()) return;
     if (!t.keeps()) {
+      if (pixels == null) return;  // its view went as the frame was read
       synchronized (w) {
         w.queued = null;  // of the view that showed the texture until now: older than this one
         w.notifyAll();
@@ -207,10 +235,17 @@ final class NativeWindows {
     Bitmap b;
     synchronized (w) {
       if (queue && wait && Looper.myLooper() != Looper.getMainLooper()) w.awaitQueue(1_000_000_000L / Features.maxFps());
-      b = w.queued;  // replaced before it was shown
+      b = pixels == null ? w.filling : w.queued;  // the queued one is replaced before it was shown
       w.queued = null;
-      if (b == null || b.getWidth() != width || b.getHeight() != height) b = w.pictures.spare(width, height);
-      w.fill(b, pixels);
+      if (pixels == null) {
+        w.filling = null;
+        if (b == null) return;
+        w.alpha(b);
+        HwuiPatch.changed(b);
+      } else {
+        if (b == null || b.getWidth() != width || b.getHeight() != height) b = w.pictures.spare(width, height);
+        w.fill(b, pixels);
+      }
       long turn = VideoSurfaces.turn();
       if (queue) {
         w.queued = b;
@@ -246,7 +281,7 @@ final class NativeWindows {
     }
     synchronized (w) {
       w.closed = true;
-      w.pictures.retire(w.queued);
+      w.pictures.retire(w.queued, w.filling);
     }
   }
 }

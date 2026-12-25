@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
   int failed = m ? run(m, fixture) : 1;
   m = load(argv[1], "libmodern.so");
   failed += m ? run(m, modern) : 1;
-  static const Check go[] = {{"GoAdd", 42}, {"GoRoutines", 4950}, {"GoNil", 3}, {"GoNilOften", 2000}, {"GoSignals", 1}, {NULL, 0}};
+  static const Check go[] = {{"GoAdd", 42}, {"GoRoutines", 4950}, {"GoNil", 3}, {"GoNilOften", 2000}, {"GoSignals", 1}, {"GoClock", 7}, {NULL, 0}};
   char path[1200];
   snprintf(path, sizeof path, "%s/libgofixture.so", argv[1]);
   if (!access(path, R_OK)) failed += (m = load(argv[1], "libgofixture.so")) ? run(m, go) : 1;
