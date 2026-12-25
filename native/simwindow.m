@@ -937,6 +937,14 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jcla
     }
     [CATransaction commit];
     [CATransaction flush];
+    // Frames that ask for no vsync (a frame rate cap, -Dapksim.vsync=grid) are counted by it all the same.
+    @synchronized([SimView class]) {
+      if (vsyncPaused) {
+        vsyncPaused = false;
+        vsyncResumed = CACurrentMediaTime();
+        vsyncLink.paused = NO;
+      }
+    }
     commits++;
   });
 }

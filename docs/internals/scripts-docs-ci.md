@@ -17,6 +17,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   switching, Hide All, Close, session names and models from made-up Claude Code and Codex files, and teardown. With
   `--menu` it hosts the real menu for one APK launch from a made-up agent session, whose row it reads and closes. The APK runs check one menu, launch labels, offscreen `wshot`, a parked camera permission sheet and its indicator through
   host death and re-election, dismissal, a parked process restart and standalone and headless opt-outs.
+- `scripts/window-rest-check.py [APK]` (Mac, opens a background window; not in CI): a window that was still for seconds, its display link paused and
+  its spare surfaces freed, shows and counts the next frames, under `--max-fps 60` too.
 - `scripts/window-input-check.py [APK]` (Mac, opens a background window; not in CI) sends the window 500 mouse events a
   second from an agent in the instance's JVM (`window-input-check.m`), so the pointer and the focus stay where they are.
   A drag's and a wheel's content must stop with the last event, two-finger moves must merge, and a drag let go at speed

@@ -1133,7 +1133,8 @@ static struct Readback { int group; EGLContext context; unsigned buffer; size_t 
 
 // Reads w x h pixels of the current read framebuffer into `to`, top row first, with no pack state set and nothing bound to the
 // pack buffer, as it leaves them. `swap`: `to` has B, G, R, A. `proc`: eglGetProcAddress, Java's or native code's.
-static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, uint32_t opaque, uint32_t *to) {
+// [past]: `to` is the picture that will be drawn, written past the caches; not memory that is copied from at once.
+static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, uint32_t opaque, int past, uint32_t *to) {
   enum { STREAM_READ = 0x88E1, MAP_READ_BIT = 1 };
   static struct {
     EGLContext (*context)(void);
@@ -1185,7 +1186,7 @@ static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, u
   const uint32_t *from = (kept->es2 ? gl.map2 : gl.map)(GL_PIXEL_PACK_BUFFER, 0, (intptr_t)size, MAP_READ_BIT);
   if (from) {
     for (int y = 0; y < h; y++)
-      (swap && !kept->bgra ? pixels_swap : pixels_stream)(to + (size_t)w * (h - 1 - y), from + (size_t)w * y, (size_t)w, opaque);
+      (swap && !kept->bgra ? pixels_swap : past ? pixels_stream : pixels_copy)(to + (size_t)w * (h - 1 - y), from + (size_t)w * y, (size_t)w, opaque);
     pixels_streamed();
     (kept->es2 ? gl.unmap2 : gl.unmap)(GL_PIXEL_PACK_BUFFER);
   } else {
@@ -1199,7 +1200,7 @@ static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, u
 JNIEXPORT jboolean JNICALL Java_dev_apksim_gl_Gl_00024Native_readFrame(JNIEnv *env, jclass c, jlong proc, jobject to, jint w, jint h, jboolean swap, jboolean opaque) {
   uint32_t *pixels = (*env)->GetDirectBufferAddress(env, to);
   if (!pixels || w <= 0 || h <= 0 || (*env)->GetDirectBufferCapacity(env, to) < (jlong)w * h * 4) return JNI_FALSE;
-  return read_by_buffer((void *(*)(const char *))(uintptr_t)proc, w, h, swap, opaque ? 0xff000000u : 0, pixels) != 0;
+  return read_by_buffer((void *(*)(const char *))(uintptr_t)proc, w, h, swap, opaque ? 0xff000000u : 0, 0, pixels) != 0;
 }
 #endif
 
@@ -1252,7 +1253,7 @@ static int read_frame(JNIEnv *env, WinSurface *ws, jobject *buffer) {
   }
   int as_bgra = swap && ws->bgra_read, upright = 0;
 #ifdef INTEL_MAC
-  upright = read_by_buffer((void *(*)(const char *))real.GetProcAddress, ws->w, ws->h, swap, opaque, (uint32_t *)pixels);
+  upright = read_by_buffer((void *(*)(const char *))real.GetProcAddress, ws->w, ws->h, swap, opaque, *buffer == NULL, (uint32_t *)pixels);
 #endif
   if (!upright) real.glReadPixels(0, 0, ws->w, ws->h, as_bgra ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, pixels);
   if (ws->es3) {

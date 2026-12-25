@@ -1,6 +1,7 @@
 package dev.apksim;
 
 import android.os.Environment;
+import apksim.relocated.com.google.common.collect.HashBasedTable;
 import apksim.relocated.com.google.common.collect.Table;
 import java.io.IOException;
 import java.io.Reader;
@@ -9,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -53,9 +55,14 @@ final class SlotDevice {
   /** What the settings file holds. */
   private static Map<String, String> saved;
   private static long nextCheck;
-  // The settings' {@link #stamp} at the last check that left nothing to write. Host's thread only.
-  private static boolean checked;
-  private static int checkedStamp;
+  /**
+   * The three maps as they were at the last check that left nothing to write, or null: comparing them four times a second
+   * costs less than a {@link #snapshot}'s strings and order. Host's thread only.
+   */
+  private static Checked checked;
+
+  private record Checked(Map<String, Optional<Object>> global, Map<String, Optional<String>> secure,
+      Table<Integer, String, Optional<Object>> system) {}
 
   private SlotDevice() {}
 
@@ -100,7 +107,7 @@ final class SlotDevice {
     applySeeds(app, restarted);
     dir = d;
     saved = stored;
-    checked = false;
+    checked = null;
     flush();
     // Ctrl-C or SIGTERM on a cold launch, or the app's System.exit, end the JVM past every other flush: a value set
     // within the last 250 ms would be lost. A no-op once close() has run, so never the reset's defaults.
@@ -345,15 +352,18 @@ final class SlotDevice {
     long now = System.nanoTime();
     if (now - nextCheck < 0) return;
     nextCheck = now + CHECK_NANOS;
-    int stamp;
+    Checked seen;
     try {
-      stamp = stamp();
+      Table<Integer, String, Optional<Object>> sys = system();
+      synchronized (sys) {
+        if (checked != null && !LazyBinderServices.healthInitialized() && global().equals(checked.global)
+            && secure().equals(checked.secure) && sys.equals(checked.system)) return;
+        seen = new Checked(new HashMap<>(global()), new HashMap<>(secure()), HashBasedTable.create(sys));
+      }
     } catch (RuntimeException e) {
       return;  // as in flushSettings
     }
-    if (checked && stamp == checkedStamp && !LazyBinderServices.healthInitialized()) return;
-    checked = flushSettings();
-    checkedStamp = stamp;
+    checked = flushSettings() ? seen : null;
   }
 
   /** Writes CookieManager's cookies, once the app has any use for them (ShadowSimCookieManager). */
@@ -405,16 +415,6 @@ final class SlotDevice {
   @SuppressWarnings("unchecked")
   static Table<Integer, String, Optional<Object>> system() {
     return (Table<Integer, String, Optional<Object>>) ReflectionHelpers.getStaticField(ShadowSettings.ShadowSystem.class, "settingsByUser");
-  }
-
-  /** The settings in a number, without the strings and the sorted map of a {@link #snapshot}: a check four times a second. */
-  private static int stamp() {
-    Table<Integer, String, Optional<Object>> sys = system();
-    int h;
-    synchronized (sys) {
-      h = sys.hashCode();
-    }
-    return (h * 31 + global().hashCode()) * 31 + secure().hashCode();
   }
 
   /** Every setting as "global/KEY", "secure/KEY", "system/KEY" (user 0) or "system@USER/KEY"; null for a deleted one. */
