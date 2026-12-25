@@ -38,10 +38,10 @@ input    apksim://webview?input by control commands: tap, type, key, swipe and w
          answers; the keyboard comes and goes with the page's field; and the Mac's own
          clipboard, secure keyboard entry and front app are as they were
 
-Apple Silicon Macs only: elsewhere WebView is a stand-in (known-gaps-check.py), and this prints "skipped" and exits 0.
+Macs only: elsewhere WebView is a stand-in (known-gaps-check.py), and this prints "skipped" and exits 0.
 Needs the test app and its test APK (testapks/composeapp: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest).
 Exits 1 if a check fails. Standard library only."""
-import argparse, base64, contextlib, json, os, platform, re, signal, socket, subprocess, sys, time, urllib.parse, zipfile
+import argparse, base64, contextlib, json, os, re, signal, socket, subprocess, sys, time, urllib.parse, zipfile
 from pathlib import Path
 
 from png_pixels import read_png
@@ -739,8 +739,8 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "work/webview-check"))
     ap.add_argument("--port", type=int, default=7467)
     a = ap.parse_args()
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        print("webview-check: skipped (WebView pages need an Apple Silicon Mac)")
+    if sys.platform != "darwin":
+        print("webview-check: skipped (WebView pages need a Mac)")
         return
     only = a.only.split(",")
     if set(only) - set(PARTS):

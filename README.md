@@ -22,15 +22,22 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 
 | | Result |
 |---|---|
-| Flutter test app, release build | 37 or 38 of 39 checks pass. The others want a steady 120 fps without a window, and no slow frame at the start. In a window it draws about 60, as the screen does |
+| Flutter test app, release build | 37 of 39 checks pass. The others want a steady 120 fps without a window, and no slow frame at the start. In a window it draws about 60, as the screen does |
 | Flutter apps: LocalSend, Tu Expense | Open and draw their first screen |
 | React Native apps: Demodulate, Jitsi Meet | Open and draw their first screen |
 | Launch of the test app | 1.75 s, 2.8 s without the startup cache (`scripts/train.sh`) |
+| Warm launch, the app opened before | 0.65 s, the Flutter test app 0.43 s |
+| Java OpenGL, full screen (`--gles on`) | 119 fps on Intel's graphics, 98 on the Radeon |
+| Test app's own Android tests | 1,460 pass and none fail; 337 are left out, as most of them need an option. With theirs, the camera, microphone and real-time clock tests pass too |
+| Video | Plays H.264 and HEVC, records H.264 |
 | Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
 
 To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
 `Desktop`: apps are kept from reading those folders, and apksim itself could not start there. Flutter and other OpenGL apps
 also need the Android SDK's emulator installed, or `./apksim gles install`.
+
+On a Mac with two graphics chips, apksim uses Intel's, which gave steadier frames here. `APKSIM_GPU=discrete ./apksim APP.apk`
+uses the other one, which can be faster for a heavy 3D app.
 
 > [!NOTE]
 > **The port is experimental, and some apps may not run.**
