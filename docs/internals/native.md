@@ -968,7 +968,10 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
   (`scripts/intel-native/gofixture.go`, built where there is a `go`).
 - A native window's frame is read back through an OpenGL buffer (`read_by_buffer`): `glReadPixels` into memory has the driver undo the texture's tiles
   on the CPU. Flutter's animation page, three interleaved runs each, on a 2018 MacBook Pro: 78 to 98 fps on its Radeon, 87 to 94 on its Intel GPU
-  (`ANGLE_PREFERRED_DEVICE=intel`). The rest of a frame is the wait for the GPU. Not done: the same for Java's `EglWindow`.
+  (`ANGLE_PREFERRED_DEVICE=intel`). Java's `EglWindow` gains nothing from it: a full-screen `GLSurfaceView` draws 117 either way.
+  `flutter-check.py`'s `pace` still fails there (70 to 117 fps from run to run): each frame waits for the GPU, which slows its clock under so light a load. A cleared
+  822x1782 texture copied to a buffer at that pace takes 5 ms, on the Radeon 15 ms for one in ten, of the 8.3 there are. Showing each frame one later
+  would hide it; not done, as in a window the app draws at the screen's 60.
 - A page is 4 KB (`A_PAGE`), 16 KB on Apple Silicon.
 - `setjmp` is `_setjmp`: Android's x86_64 `jmp_buf` is 88 bytes and macOS's `setjmp` writes 92. `x86_host_symbol` asks for `opendir$INODE64` before
   `opendir`, as programs do: the plain names are Mac OS X 10.4's, with other structs (`Libc.java` does the same).
