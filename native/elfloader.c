@@ -1,5 +1,5 @@
-// Loads same-architecture Android ELF libraries. The x86_64 macOS port is currently
-// tested in isolation only. The production JNI and bionic bridges on macOS target arm64.
+// Loads same-architecture Android ELF libraries. On macOS that is arm64, and
+// x86_64 on an Intel Mac (docs/internals/native.md "Intel Macs").
 #include "elfloader.h"
 
 #include <dlfcn.h>

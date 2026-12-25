@@ -32,7 +32,7 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 | Video | Plays H.264 and HEVC, records H.264 |
 | Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
 
-To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
+It needs macOS 14.4 or later, and only macOS 15 was tried. To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
 `Desktop`: apps are kept from reading those folders, and apksim itself could not start there. Flutter and other OpenGL apps
 also need the Android SDK's emulator installed, or `./apksim gles install`.
 

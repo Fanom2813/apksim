@@ -940,7 +940,6 @@ static EGLContext e_create_context(EGLDisplay display, EGLConfig config, EGLCont
   EGLint copy[65];
   gles_lock();
   EGLContext made = real.CreateContext(display, config, share, without(attributes, android, copy, 65));
-  if (made) nativegl_context_gone(made);
   made = externaltex_context(made, share);
   gles_unlock();
   return made;
@@ -1119,17 +1118,10 @@ static EGLContext e_get_current_context(void) { return gles_current() && nativeg
 
 #ifdef INTEL_MAC
 // The frame by way of a buffer of OpenGL's, or 0. An Intel Mac's GPUs keep a texture in tiles, which glReadPixels into
-// memory has the driver undo on the CPU, a pixel at a time; into a buffer the GPU does it. Each context keeps one, as
-// the first read of a new one takes 3 ms longer on a Radeon; it goes with the context (nativegl_context_gone).
-static struct Readback { EGLContext context; unsigned buffer; size_t size; int bgra; int es2; } readbacks[8];
-static pthread_mutex_t readbacks_lock = PTHREAD_MUTEX_INITIALIZER;  // which is whose; the rest is its context's thread's
-
-// The context [context] has ended, or is a new one, perhaps at the address of one that has. NULL: all of them have ended.
-void nativegl_context_gone(void *context) {
-  pthread_mutex_lock(&readbacks_lock);
-  for (int i = 0; i < 8; i++) if (!context || readbacks[i].context == context) readbacks[i] = (struct Readback){0};
-  pthread_mutex_unlock(&readbacks_lock);
-}
+// memory has the driver undo on the CPU, a pixel at a time; into a buffer the GPU does it. Contexts that share objects
+// keep one between them, as the first read of a new one takes 3 ms longer on a Radeon; it goes with the last of them.
+// Under gles_lock.
+static struct Readback { int group; EGLContext context; unsigned buffer; size_t size; int bgra; int es2; } readbacks[8];
 
 // Reads w x h pixels of the current read framebuffer into `to`, top row first, with no pack state set and nothing bound to the
 // pack buffer, as it leaves them. `swap`: `to` has B, G, R, A. `proc`: eglGetProcAddress, Java's or native code's.
@@ -1158,24 +1150,26 @@ static int read_by_buffer(void *(*proc)(const char *), int w, int h, int swap, u
   EGLContext context = gl.context();
   if (!context) return 0;
   size_t size = (size_t)w * h * 4;
+  int group = externaltex_group(context);
+  if (!group) return 0;
   struct Readback *kept = NULL;
-  pthread_mutex_lock(&readbacks_lock);
-  for (int i = 0; i < 8 && (!kept || kept->context != context); i++) {
-    if (readbacks[i].context == context || (!kept && !readbacks[i].context)) kept = &readbacks[i];
+  for (int i = 0; i < 8 && !kept; i++) if (readbacks[i].group == group) kept = &readbacks[i];
+  for (int i = 0; i < 8 && !kept; i++) {
+    if (readbacks[i].group && externaltex_group_lives(readbacks[i].group)) continue;
+    kept = &readbacks[i];
+    *kept = (struct Readback){.group = group};
   }
-  if (kept) kept->context = context;
-  pthread_mutex_unlock(&readbacks_lock);
-  if (!kept) return 0;  // eight contexts already draw to windows
-  if (!kept->buffer) {
+  if (!kept) return 0;  // contexts of eight groups already draw to windows
+  if (kept->context != context) {
     const char *extensions = gl.string(GL_EXTENSIONS), *version = gl.string(GL_VERSION);
     kept->es2 = !version || strncmp(version, "OpenGL ES ", 10) || version[10] < '3';
     if (kept->es2 && (!extensions || !strstr(extensions, "GL_NV_pixel_buffer_object") || !strstr(extensions, "GL_EXT_map_buffer_range")
                       || !gl.map2 || !gl.unmap2)) return 0;
-    gl.gen(1, &kept->buffer);
-    if (!kept->buffer) return 0;
-    kept->size = 0;
     kept->bgra = extensions && strstr(extensions, "GL_EXT_read_format_bgra") != NULL;
+    kept->context = context;
   }
+  if (!kept->buffer) gl.gen(1, &kept->buffer);
+  if (!kept->buffer) return 0;
   gl.bind(GL_PIXEL_PACK_BUFFER, kept->buffer);
   if (kept->size != size) gl.data(GL_PIXEL_PACK_BUFFER, (intptr_t)size, NULL, STREAM_READ);
   kept->size = size;
@@ -1215,6 +1209,8 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     ws->buffer_h = ws->h;
   }
   int swap = bgra(env);
+  // An opaque view shows the pixels whatever alpha the app left in them. Asked before the lock, as it calls Java.
+  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
   gles_lock();
   EGLContext context = real.GetCurrentContext();
   if (ws->checked != context) {
@@ -1240,8 +1236,6 @@ static int read_frame(JNIEnv *env, WinSurface *ws) {
     if (skip_pixels) real.glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
   }
   int as_bgra = swap && ws->bgra_read, upright = 0;
-  // An opaque view shows the pixels whatever alpha the app left in them.
-  uint32_t opaque = covers(env, ws->window) ? 0xff000000u : 0;
 #ifdef INTEL_MAC
   upright = read_by_buffer((void *(*)(const char *))real.GetProcAddress, ws->w, ws->h, swap, opaque, (uint32_t *)ws->pixels);
 #endif

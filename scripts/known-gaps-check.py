@@ -8,7 +8,7 @@ apksim has only a silent stand-in for. An app that declares and uses none of it 
     APKSIM="docker run --init ... -v DIR:/work IMAGE" OUTDIR=DIR scripts/known-gaps-check.py    in the Linux image
 
 The launch line must be word for word what `apksim compat` says of the same APK. Native crashes: the summary names the
-missing functions called before one and the library's others; a library's own system call (macOS only: issue 914) ends
+missing functions called before one and the library's others; a library's own system call (an Apple Silicon Mac only: issue 914) ends
 with a line naming the library. On a Mac a WebView's pages load (webview-check.py): the stand-in's lines are checked with
 -Dapksim.webview=false there, and that a page, from memory or from an
 address (example.com, brought to this machine), has none. Exits 1 if any check fails."""
@@ -73,7 +73,7 @@ def launches():
     for apk in FIXTURE.glob("*.apk"):
         shutil.copy(apk, out)
     image = os.environ.get("APKSIM")
-    mac = sys.platform == "darwin" and platform.machine() == "arm64" and not image
+    mac = sys.platform == "darwin" and not image
 
     def launch(name, *features, apk="gaps-fixture.apk", jvm=None, pages=False):
         flags = ([jvm] if jvm else []) + (["-Dapksim.webview=false"] if mac and not pages else [])
@@ -136,7 +136,7 @@ def launches():
 
     # The other engine (EngineHint) is named where it runs, for an end before the first frame of a kind that is an engine's.
     hint = "[apksim] another engine may run this app: apksim --engine droidsim APP.apk"
-    has_one = mac or platform.machine() in ("x86_64", "AMD64") and "arm64" not in (image or "")
+    has_one = platform.machine() == "arm64" if mac else platform.machine() in ("x86_64", "AMD64") and "arm64" not in (image or "")
     check("the app's own exception names no other engine", not any(hint in l for l in lines))
     code, lines = launch("no-library", "no-library")
     check("a library that does not load does, after the exit line", code == 10 and [hint in l for l in lines].count(True) == has_one
@@ -161,6 +161,10 @@ def launches():
         line = next((i for i, l in enumerate(lines) if l.startswith("[apksim] exit 134: native abort")), -1)
         check("so does the end of a library that aborts", code == 134 and line >= 0 and hint in "\n".join(lines[line + 1:line + 2]),
               f"exit {code}\n" + "\n".join(lines[-5:]))
+    if mac and platform.machine() != "arm64":
+        code, lines = launch("syscall", "syscall")
+        check("a library's own system call is made (native/rawsyscalls.c)", code == 0, f"exit {code}\n" + "\n".join(lines[-5:]))
+    elif mac:
         code, lines = launch("syscall", "syscall")
         line = next((i for i, l in enumerate(lines) if l.startswith("[apksim] exit 134: native crash: SIGSYS in "
                                                                     "lib/arm64-v8a/libgapsfixture.so+0x")), -1)
@@ -168,7 +172,7 @@ def launches():
               and "makes Linux system calls itself (svc)" in lines[line] and DECLARED in lines[line + 1],
               f"exit {code}\n" + "\n".join(lines[-5:]))
     else:
-        print("skip a library's own system call: only macOS refuses it")
+        print("skip a library's own system call: only an Apple Silicon Mac refuses it")
 
 
 if __name__ == "__main__":

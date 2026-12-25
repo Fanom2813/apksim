@@ -572,7 +572,7 @@ if [[ "${1:-}" == --spawn-standby ]]; then
   if [[ "$FLAGS" =~ w([0-9]+) ]]; then export APKSIM_STANDBY_SLOT="${BASH_REMATCH[1]}"; else unset APKSIM_STANDBY_SLOT; fi
   if [[ "$FLAGS" == *m* ]]; then export APKSIM_CRAWL_MEM=1; else unset APKSIM_CRAWL_MEM; fi
   # A standby always maps device paths: one launch's APKSIM_DEVICE_PATHS=0 (cold, below) must not reach later launches.
-  unset APKSIM_DEVICE_PATHS
+  unset APKSIM_DEVICE_PATHS APKSIM_GPU ANGLE_PREFERRED_DEVICE
   exec "$CLIENT" detach "$SOCK.log" "$ROOT/apksim" "${ARGS[@]}"
 fi
 if [[ "${1:-}" == --stop-standbys ]]; then
@@ -1260,6 +1260,10 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
   WARM_OK=1
   # A standby's JVM has the device-path library in front of libc from its start: a launch without it goes cold.
   [[ "${APKSIM_DEVICE_PATHS:-1}" == 0 ]] && { WARM_OK=""; COLD_OPT="APKSIM_DEVICE_PATHS=0"; }
+  # A standby has an Intel Mac's default GPU (below): a launch that names another goes cold, and leaves no standby with it.
+  if [[ "$OS" == Darwin && "$HOSTTYPE" == x86_64 && ( "${APKSIM_GPU:-}" == discrete || "${ANGLE_PREFERRED_DEVICE:-intel}" != intel ) ]]; then
+    WARM_OK=""; COLD_OPT="the choice of GPU"
+  fi
   for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do
     case "$e" in
       -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.wearHome=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;

@@ -173,6 +173,19 @@ void *externaltex_context(void *egl, void *share) {
   return egl;
 }
 
+int externaltex_group(void *egl) {
+  Context *c = known(egl, NULL);
+  return c ? c->group : 0;
+}
+
+int externaltex_group_lives(int group) {
+  pthread_mutex_lock(&listing);
+  Context *c = atomic_load(&contexts);
+  while (c && !(c->egl && c->group == group)) c = c->next;
+  pthread_mutex_unlock(&listing);
+  return c != NULL;
+}
+
 // The active unit of the context current here, or NULL: also, without asking, in one that never bound an external texture.
 static Unit *active(Context *c, int first) {
   if (!c || (!c->mixed && !first)) return NULL;
@@ -848,20 +861,18 @@ static void *x_eglCreateContext(void *display, void *config, void *share, const 
   static void *(*real)(void *, void *, void *, const GLint *);
   if (!real && !(real = LIBRARY("eglCreateContext", void *(*)(void *, void *, void *, const GLint *)))) return NULL;
   void *made = real(display, config, share, attributes);
-  if (made) nativegl_context_gone(made);
   return externaltex_context(made, share);
 }
 
 static unsigned x_eglDestroyContext(void *display, void *egl) {
   static unsigned (*real)(void *, void *);
   if (!real && !(real = LIBRARY("eglDestroyContext", unsigned (*)(void *, void *)))) return 0;
-  if (egl) forget_context(egl), nativegl_context_gone(egl);
+  if (egl) forget_context(egl);
   return real(display, egl);
 }
 
 void *externaltex_display_end(void) {
   forget_context(NULL);
-  nativegl_context_gone(NULL);
   pthread_mutex_lock(&images_lock);
   Image *all = images;
   images = NULL;

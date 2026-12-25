@@ -145,7 +145,7 @@ static NSString *urlString(NSURL *u) {
 // The second half is what a page may do with a touch, on the Mac's screen: ask for its clipboard with a menu, open a date,
 // time or colour picker (such a field takes text instead) or a <datalist>'s list, show a video over other windows.
 static NSArray<NSString *> *offFeatures(void) {
-  return @[@"PeerConnectionEnabled", @"WebTransportEnabled", @"MediaDevicesEnabled", @"LinkDNSPrefetchEnabled", @"LinkPreconnect",
+  return @[@"PeerConnectionEnabled", @"WebTransportEnabled", @"MediaDevicesEnabled", @"LinkDNSPrefetchEnabled", @"DNSPrefetchingEnabled", @"LinkPreconnect",
            @"LinkPreconnectEarlyHintsEnabled", @"SpeechRecognitionEnabled", @"SpeechSynthesisAPIEnabled", @"NotificationsEnabled",
            @"SharedWorkerEnabled", @"WebShareEnabled", @"PrivateClickMeasurementEnabled",
            @"DOMPasteAccessRequestsEnabled", @"InputTypeDateEnabled", @"InputTypeTimeEnabled", @"InputTypeDateTimeLocalEnabled", @"InputTypeMonthEnabled",
@@ -232,7 +232,8 @@ static void pagesAreReady(void) {
 // after, of the same process: its YES says that the NO before it was an answer.
 static void namesAreKept(dispatch_block_t then) {
   for (id f in webkitFeatures()) {
-    if ([[f valueForKey:@"key"] isEqual:@"LinkDNSPrefetchEnabled"]) {
+    // macOS 15 calls it DNSPrefetchingEnabled: with it off mDNSResponder is asked nothing for five such links, with it on it is, a proxy or not.
+    if ([@[@"LinkDNSPrefetchEnabled", @"DNSPrefetchingEnabled"] containsObject:[f valueForKey:@"key"]]) {
       then();
       return;
     }

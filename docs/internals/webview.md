@@ -477,6 +477,8 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
 - WebKit is not Chromium: what a page can use and how it measures text differ. The viewport `meta` tag is ignored. The page's
   language (`Accept-Language` too), time zone and clock are the Mac's, not the simulated device's.
 - Linux and `beam`: the stand-in.
+- macOS 15's WebKit calls the switch for `<link rel=dns-prefetch>` `DNSPrefetchingEnabled`; on, it looks names up past the proxy too
+  (five links, `mDNSResponder`'s log: 10 lines with it on, none with it off), so it has to read back as off.
 - Not checked: beside an emulator (so neither what `wrap_content` does to `100vh`, which is from what is known of Chromium), in a visible window, in `apksim os`, on an Intel Mac, on macOS 14 or 15, in a signed release.
 
 ## Checks and costs
