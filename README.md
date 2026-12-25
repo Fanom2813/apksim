@@ -15,14 +15,26 @@ the only public Intel Mac port we know of.
 What the port adds for Intel:
 - a loader for Android's `x86_64` native libraries, and the Android C library they expect
 - Linux system calls and locks, thread-local variables and C++ exceptions, as those libraries use them
-- checks that run on real Intel Macs in GitHub Actions
+- Flutter, React Native and Go libraries, with OpenGL ES drawn by Metal
+- checks for real Intel Macs, to run locally or in GitHub Actions
 
-To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`.
+Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
+
+| | Result |
+|---|---|
+| Flutter test app, release build | 38 of 39 checks pass. The other wants 120 fps; this Mac draws 60 |
+| Flutter apps: LocalSend, Tu Expense | Open and draw their first screen |
+| React Native apps: Demodulate, Jitsi Meet | Open and draw their first screen |
+| Go app: Tailscale | Opens. It cannot connect, as there is no VPN |
+
+To try it on an Intel Mac, clone this repository and run `scripts/setup.sh`. Clone it outside `Documents` and
+`Desktop`: apps are kept from reading those folders, and apksim itself could not start there. Flutter and other OpenGL apps
+also need the Android SDK's emulator installed, or `./apksim gles install`.
 
 > [!NOTE]
 > **The port is experimental, and some apps may not run.**
 > - Apps with native libraries need `x86_64` versions of them. ARM-only APKs do not run.
-> - Flutter and React Native support is being ported and has not been tested on Intel yet.
+> - The apps above were opened, not used at length. A nil pointer that a Go app would recover from ends it.
 > - The rest of this page is the original project's. Its Homebrew install, speeds and compatibility results are for
 >   Apple Silicon, not this port. On an Apple Silicon Mac, use the [original project](https://github.com/aglose/apksim).
 

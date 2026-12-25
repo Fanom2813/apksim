@@ -977,8 +977,8 @@ Android x86_64 code and macOS share the System V calling convention, so nothing 
   segments are scanned at load for the exact 9-byte forms (`64 REX op modrm 25 28 00 00 00`, op = mov, sub, xor, cmp) and each is rewritten to a
   RIP-relative operand at the module's read-only guard page (`intel_guard.h`, `intel_guard_scan`). The restricted preview
   (`scripts/intel-jni`, without `APKSIM_X86_SCAN`) still matches reviewed binaries by hash instead.
-- Thread-locals are general-dynamic only (`__tls_get_addr`, one pthread key per module). Not supported: initial-exec TLS through `%fs` (Go's
-  `runtime.tlsg`: Go c-shared libraries, MyGo and gomobile apps), TLS imported from another module, TLSDESC, Go's own `syscall` instructions.
+- Thread-locals are general-dynamic only (`__tls_get_addr`, one pthread key per module). Not supported: initial-exec TLS through `%fs:0`,
+  TLS imported from another module, TLSDESC.
 - Checked by `scripts/intel-native/run.sh` (`intel-native.yml`: libc++_shared and an NDK C++ fixture with exceptions, threads, thread-locals,
   static initializers, a guard in every function) and `scripts/intel-app-check.sh` (`intel-apps.yml`: real APKs, headless).
 - `Build.SUPPORTED_ABIS` is `x86_64` on an Intel Mac (`DeviceIdentity.buildFields`). A DEX class under a non-JDK `java/` package (R8 repackaging)

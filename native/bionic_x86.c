@@ -226,12 +226,19 @@ static void watch_go(void) {
   }
 }
 
+static pthread_once_t go_once = PTHREAD_ONCE_INIT;
+
+// A library's initializers are next. A Go library's read the word before Go has looked for it, and make system calls.
+void x86_before_init(Module *m) {
+  jt_alt_install();
+  if (elf_find(m, "x_cgo_inittls")) pthread_once(&go_once, watch_go);
+}
+
 int bionic_is_go_asking(const char *name, const void *caller) {
   if (!name || strcmp(name, "android_get_device_api_level")) return 0;
   Module *m = elf_module_for(caller);
   if (!m || !elf_find(m, "x_cgo_inittls")) return 0;
-  static pthread_once_t once = PTHREAD_ONCE_INIT;
-  pthread_once(&once, watch_go);
+  pthread_once(&go_once, watch_go);
   // Go makes its key next, and pthread_key_create gives the lowest that is free.
   int n = atomic_fetch_sub(&go_keys_left, 1);
   if (n > 0) pthread_key_delete(go_keys[n - 1]);

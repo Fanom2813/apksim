@@ -1696,6 +1696,10 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   // What these open (dlopen) is a load of its own, not a part of the one that brought this library.
   Module *outer = loading;
   loading = NULL;
+#ifdef APKSIM_X86_SCAN
+  void x86_before_init(Module *m);  // bionic_x86.c
+  x86_before_init(m);
+#endif
   if (init) ((void (*)(int, char **, char **))(base + init))(0, NULL, NULL);
   if (inita) {
     void (**fn)(int, char **, char **) = (void *)at(m, base + inita);
