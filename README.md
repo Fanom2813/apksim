@@ -37,7 +37,7 @@ Tried on a 2018 MacBook Pro (Core i7, macOS 15) in December 2026:
 ### Build it on your Intel Mac
 
 There is no download for Intel Macs: you build it from this source, with one script. It needs macOS 14.4 or later (only
-macOS 15 was tried), about 2 GB of disk space and Apple's command-line tools (`xcode-select --install`).
+macOS 15 was tried), about 3 GB of disk space and Apple's command-line tools (`xcode-select --install`).
 
 ```bash
 cd ~
@@ -47,8 +47,8 @@ scripts/setup.sh
 ./apksim /path/to/your-app.apk
 ```
 
-- `setup.sh` fetches the rest, Java included, and builds everything. You do not need Android Studio or the Android SDK.
-- Keep the folder outside `Documents` and `Desktop`: apps are kept from reading those folders, and apksim itself could not start there.
+- `setup.sh` fetches the rest, Java included, and builds everything: about 5 minutes on a 2018 MacBook Pro. You do not need Android Studio or the Android SDK.
+- Keep the folder and your APKs outside `Documents` and `Desktop`: apksim keeps apps from reading those two, so nothing in them opens. The folder's path must have no spaces.
 - Flutter and other OpenGL apps also need the Android SDK's emulator installed, or `./apksim gles install`.
 - To update: `git pull`, then `scripts/setup.sh` again.
 
