@@ -67,6 +67,7 @@ JNIEXPORT jlong JNICALL Java_dev_apksim_SimWindow_nativeWaitInput(JNIEnv *env, j
 #define SURFACES 3
 static IOSurfaceRef surfaces[SURFACES];
 static int nextSurface;
+static bool emptied[SURFACES];  // their memory is given back (nativeTrim); presenting one takes it again
 static int devW, devH;
 static float deviceScale;
 static CALayer *frameLayer;
@@ -878,11 +879,24 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeOpen(JNIEnv *env, jclass 
   });
 }
 
+// A still screen: gives back the memory of the surfaces the window does not show, each as large as the screen. Not while a
+// frame is presented, nor just after one, when the window may still show the frame before.
+JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeTrim(JNIEnv *env, jclass c) {
+  for (int i = 0; i < SURFACES - 1; i++) {  // all but the last one presented
+    int at = (nextSurface + i) % SURFACES;
+    if (surfaces[at] && !emptied[at]) emptied[at] = IOSurfaceSetPurgeable(surfaces[at], kIOSurfacePurgeableEmpty, NULL) == kIOReturnSuccess;
+  }
+}
+
 JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativePresent(JNIEnv *env, jclass c, jobject buffer) {
   uint8_t *src = (*env)->GetDirectBufferAddress(env, buffer);
   // A stale or undersized frame must never be read past its direct buffer.
   if (!src || (*env)->GetDirectBufferCapacity(env, buffer) < (jlong)devW * devH * 4) return;
   IOSurfaceRef s = surfaces[nextSurface];
+  if (emptied[nextSurface]) {
+    emptied[nextSurface] = false;
+    IOSurfaceSetPurgeable(s, kIOSurfacePurgeableNonVolatile, NULL);  // all of it is written below
+  }
   nextSurface = (nextSurface + 1) % SURFACES;
   IOSurfaceLock(s, 0, NULL);
   // Android bitmaps here are already BGRA: Skia's native 32-bit format on this platform.
@@ -1270,6 +1284,7 @@ JNIEXPORT void JNICALL Java_dev_apksim_SimWindow_nativeResize(JNIEnv *env, jclas
     surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)props);
   }
   nextSurface = 0;
+  memset(emptied, 0, sizeof emptied);
   devW = w;
   devH = h;
   dispatch_semaphore_t done = dispatch_semaphore_create(0);

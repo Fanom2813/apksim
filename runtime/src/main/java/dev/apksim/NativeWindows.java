@@ -142,6 +142,17 @@ final class NativeWindows {
     }
   }
 
+  /** The screen has been still for seconds: frees the pictures no window shows; the next frames make new ones. */
+  static void trim() {
+    synchronized (OPEN) {
+      for (Window w : OPEN) {
+        synchronized (w) {
+          w.pictures.trim(w.queued, w.filling);
+        }
+      }
+    }
+  }
+
   static long id(Object window) {
     return ((Window) window).id;
   }

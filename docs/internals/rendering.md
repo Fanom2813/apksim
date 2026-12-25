@@ -125,6 +125,11 @@ of a core, 63.7 to 67.7% before; without a window 119 to 120 frames a second, 97
 GPU's buffer, the window background's fill and the picture's draw (HWUI), and the copy into the window's IOSurface. Not done: Apple Silicon, where the fields are at
 the same places (read in its library) but nothing was run, and Java's EGL (`EglWindow`).
 
+On a screen still for 3 s (`Host.Memory`'s idle trim) the pictures no window shows are freed (`NativeWindows.trim`), and so is the memory of the two
+IOSurfaces the Mac window does not show (`SimWindow.trim`, purgeable until the next present). In a window on the same MacBook Pro, 12 s
+after the last tap: a MyGo app 126 to 127 MB, 145 to 146 with `-Dapksim.idlePictureTrim=false`; the Flutter test app 381 to 407, 423 to 425. Most of Flutter's is its
+own: `vmmap` shows three 31 MB graphics regions on the animation page, and they stay while the app is in front.
+
 Not done: Linux, whose library has no symbol table to find the names in. What is left of a path's shadow is its rasterizing, a clip
 around the card in some toolkits, and the blend. Elevation shadows are not blurred masks and cost what they did.
 

@@ -44,6 +44,16 @@ public final class PicturePool {
     return pool[free];
   }
 
+  /** Frees the pictures nobody reads, but for [queued] and [filling], which their producer has. */
+  public synchronized void trim(Bitmap queued, Bitmap filling) {
+    for (int i = 0; i < pool.length; i++) {
+      Bitmap b = pool[i];
+      if (b == null || b == queued || b == filling || VideoSurfaces.inUse(b)) continue;
+      VideoSurfaces.retire(b);
+      pool[i] = null;
+    }
+  }
+
   /** The producer is done: each picture goes with its last reader. */
   public void retire() {
     retire(null);

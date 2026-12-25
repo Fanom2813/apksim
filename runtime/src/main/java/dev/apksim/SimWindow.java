@@ -154,6 +154,11 @@ final class SimWindow {
     nativePresent(viewerPixels);
   }
 
+  /** The screen has been still for seconds: gives back the memory of the surfaces that are not shown. No frame may be under way. */
+  static void trim() {
+    if (!headless && windowOpen) nativeTrim();
+  }
+
   static void present(ByteBuffer rgba) {
     if (!headless) nativePresent(rgba);
     if (MjpegRecorder.recording()) MjpegRecorder.frame(rgba);
@@ -449,6 +454,8 @@ final class SimWindow {
   private static native String nativeWindowState();
 
   private static native void nativePresent(ByteBuffer rgba);
+
+  private static native void nativeTrim();
 
   private static native int nativePoll(float[] out);
 

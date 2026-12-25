@@ -1237,6 +1237,7 @@ public class Host {
   private static final class Memory {
     private static final long GROWTH = Long.getLong("apksim.idleGcMB", 64) << 20;
     private static final boolean IDLE_GPU_TRIM = !"false".equals(System.getProperty("apksim.idleGpuTrim"));
+    private static final boolean IDLE_PICTURE_TRIM = !"false".equals(System.getProperty("apksim.idlePictureTrim"));
     /** A still screen for this long is idle: the heap's unused pages go back to the system (HeapTrim). 0: never. */
     private static final long TRIM_AFTER_NANOS = Long.getLong("apksim.idleTrimMs", 3000) * 1_000_000L;
     private long busySince = System.nanoTime();
@@ -1279,7 +1280,13 @@ public class Host {
         trimmed = true;
         trimAt = now;
         trimFloor = -1;
-        if (IDLE_GPU_TRIM) trimGpuAndHwui(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, hw);
+        if (IDLE_GPU_TRIM) {
+          trimGpuAndHwui(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, hw);  // waits for a frame under way
+          if (IDLE_PICTURE_TRIM) {
+            SimWindow.trim();
+            NativeWindows.trim();
+          }
+        }
         long idleFp = firstIdleDone && lastFullTrimFp > 0 && now - lastFullTrimAt >= FULL_RETRIM_COOLDOWN_NANOS
             ? Footprint.bytes() : -1;
         boolean grew = idleFp > 0 && idleFp - lastFullTrimFp > FULL_RETRIM_GROWTH;
